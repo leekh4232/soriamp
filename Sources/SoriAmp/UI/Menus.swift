@@ -122,8 +122,10 @@ enum Menus {
 
     static func presetMenu() -> NSMenu {
         let m = NSMenu()
-        m.addItem(submenu("불러오기", EQPreset.builtIns.map { p in ActionItem(p.name) { c.apply(p) } }
-                + (c.userPresets.isEmpty ? [] : [.separator()] + c.userPresets.map { p in ActionItem(p.name) { c.apply(p) } })))
+        // 지금 적용된 프리셋 왼쪽에 체크 표시
+        func item(_ p: EQPreset) -> NSMenuItem { ActionItem(p.name, checked: c.isApplied(p)) { c.apply(p) } }
+        m.addItem(submenu("불러오기", EQPreset.builtIns.map(item)
+                + (c.userPresets.isEmpty ? [] : [.separator()] + c.userPresets.map(item))))
         m.addItem(ActionItem("평탄하게") { c.apply(.flat) })
         m.addItem(.separator())
         m.addItem(ActionItem("현재 설정을 프리셋으로 저장…") {
@@ -332,7 +334,8 @@ enum Menus {
         ])
         let window = NSMenuItem(title: "윈도우", action: nil, keyEquivalent: "")
         let wmenu = NSMenu(title: "윈도우")
-        wmenu.addItem(NSMenuItem(title: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        // 세 창을 한 화면처럼 함께 내림. 시스템 기본 동작(창마다 따로 내림)을 쓰지 않으려고 직접 연결함
+        wmenu.addItem(ActionItem("최소화", key: "m") { wm.minimizeAll() })
         wmenu.addItem(ActionItem("모두 앞으로 가져오기") { wm.bringAllToFront() })
         window.submenu = wmenu
         bar.addItem(window)

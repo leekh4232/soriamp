@@ -147,6 +147,11 @@ final class PlayerController {
 
     var currentPreset: EQPreset { EQPreset(name: "현재", preamp: preamp, bands: eqBands) }
 
+    /// 지금 EQ 값이 이 프리셋과 같은지(프리셋 메뉴의 체크 표시용). 슬라이더를 움직이면 소수점 오차가 생겨 조금 너그럽게 비교함
+    func isApplied(_ preset: EQPreset) -> Bool {
+        abs(preset.preamp - preamp) < 0.05 && zip(preset.bands, eqBands).allSatisfy { abs($0 - $1) < 0.05 }
+    }
+
     private func savePresets() {
         defaults.set(try? JSONEncoder().encode(userPresets), forKey: "userPresets")
         defaults.set(try? JSONEncoder().encode(autoPresets), forKey: "autoPresets")

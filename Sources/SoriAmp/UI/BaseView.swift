@@ -27,6 +27,10 @@ final class SkinWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { kind == .main }
 
+    // 어느 창에서 최소화하든(⌘M 포함) 세 창이 한 화면처럼 함께 내려가게 함
+    override func miniaturize(_ sender: Any?) { WindowManager.shared.minimizeAll() }
+    override func performMiniaturize(_ sender: Any?) { WindowManager.shared.minimizeAll() }
+
     override func keyDown(with event: NSEvent) {
         if let v = contentView as? BaseView, v.handleKey(event) { return }
         if KeyCommands.handle(event) { return }

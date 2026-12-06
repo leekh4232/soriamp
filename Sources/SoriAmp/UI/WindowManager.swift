@@ -66,7 +66,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     func isShaded(_ k: WindowKind) -> Bool { shaded.contains(k) }
 
-    func isVisible(_ k: WindowKind) -> Bool { windows[k]?.isVisible ?? false }
+    /// 최소화로 잠시 숨긴 창도 보이는 창으로 침(종료할 때 상태 저장용)
+    func isVisible(_ k: WindowKind) -> Bool { (windows[k]?.isVisible ?? false) || hiddenByMinimize.contains(k) }
 
     private var visibleKinds: [WindowKind] { WindowKind.allCases.filter { isVisible($0) } }
 
@@ -159,8 +160,55 @@ final class WindowManager: NSObject, NSWindowDelegate {
         resize(.playlist, to: pixelSize(.playlist))
     }
 
+    /// 보이는 창 전체를 한 장의 그림으로 찍은 대역 창을 Dock으로 내림
+    /// 창마다 따로 내리면 메인 창만 애니메이션되고 나머지는 한꺼번에 사라지므로, 하나의 화면처럼 보이게 함
     func minimizeAll() {
-        windows[.main]?.miniaturize(nil)
+        guard minimizeProxy == nil else { return }
+        let shots: [(NSBitmapImageRep, NSRect)] = visibleKinds.compactMap { k in
+            guard let w = windows[k], let v = w.contentView,
+                  let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            return (rep, w.frame)
+        }
+        guard let first = shots.first else { return }
+        let union = shots.dropFirst().reduce(first.1) { $0.union($1.1) }
+        let image = NSImage(size: union.size, flipped: false) { _ in
+            for (rep, f) in shots {
+                rep.draw(in: NSRect(x: f.minX - union.minX, y: f.minY - union.minY, width: f.width, height: f.height))
+            }
+            return true
+        }
+        let proxy = NSWindow(contentRect: union, styleMask: [.borderless, .miniaturizable], backing: .buffered, defer: false)
+        proxy.isOpaque = false
+        proxy.backgroundColor = .clear
+        proxy.hasShadow = true
+        proxy.isReleasedWhenClosed = false
+        proxy.title = "SoriAmp"
+        proxy.level = windows[.main]?.level ?? .normal
+        let view = NSImageView(frame: NSRect(origin: .zero, size: union.size))
+        view.image = image
+        view.imageScaling = .scaleAxesIndependently
+        proxy.contentView = view
+        proxy.delegate = self
+        proxy.orderFront(nil)
+        for k in visibleKinds {
+            windows[k]?.orderOut(nil)
+            hiddenByMinimize.insert(k)
+        }
+        minimizeProxy = proxy
+        proxy.miniaturize(nil)
+    }
+
+    private var minimizeProxy: NSWindow?
+
+    /// Dock에서 대역 창을 되살리면 실제 창을 같은 자리에 다시 띄우고 대역 창을 치움
+    private func restoreFromProxy() {
+        let order: [WindowKind] = [.playlist, .eq, .main]
+        for k in order where hiddenByMinimize.contains(k) { windows[k]?.orderFront(nil) }
+        windows[.main]?.makeKey()
+        hiddenByMinimize = []
+        minimizeProxy?.orderOut(nil)
+        minimizeProxy = nil
     }
 
     // MARK: 끌어서 옮기기
@@ -281,18 +329,9 @@ final class WindowManager: NSObject, NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) { redrawAll() }
     func windowDidResignKey(_ notification: Notification) { redrawAll() }
 
-    func windowDidMiniaturize(_ notification: Notification) {
-        // 메인 창을 내리면 나머지도 함께 숨김
-        guard (notification.object as? SkinWindow)?.kind == .main else { return }
-        for k in [WindowKind.eq, .playlist] where isVisible(k) {
-            windows[k]?.orderOut(nil)
-            hiddenByMinimize.insert(k)
-        }
-    }
-
     func windowDidDeminiaturize(_ notification: Notification) {
-        for k in hiddenByMinimize { windows[k]?.orderFront(nil) }
-        hiddenByMinimize = []
+        guard let proxy = minimizeProxy, notification.object as? NSWindow === proxy else { return }
+        restoreFromProxy()
     }
 
     private var hiddenByMinimize: Set<WindowKind> = []
@@ -302,6 +341,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     func bringAllToFront() {
+        if let proxy = minimizeProxy, proxy.isMiniaturized {
+            proxy.deminiaturize(nil)
+            return
+        }
         for k in WindowKind.allCases where isVisible(k) { windows[k]?.orderFront(nil) }
         windows[.main]?.makeKey()
     }
