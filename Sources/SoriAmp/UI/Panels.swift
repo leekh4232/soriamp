@@ -501,9 +501,11 @@ final class PreferencesWindow: PanelController {
     private var checks: [String: NSButton] = [:]
     private let deviceLabel = PanelController.label("")
     private let falloff = NSSlider(value: 0.6, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let toolsLabel = PanelController.label("", secondary: true)
+    private let ffmpegLabel = PanelController.label("", secondary: true)
 
     init() {
-        super.init(window: Self.makeWindow("환경설정", size: NSSize(width: 560, height: 470)))
+        super.init(window: Self.makeWindow("환경설정", size: NSSize(width: 560, height: 580)))
         key = "prefs"
         build()
     }
@@ -533,10 +535,8 @@ final class PreferencesWindow: PanelController {
         falloff.doubleValue = c.visFalloff
         falloff.target = self
         falloff.action = #selector(falloffChanged)
-        let ytdlp = Tools.path("yt-dlp") != nil
-        let ffmpeg = Tools.path("ffmpeg") != nil
-        let tools = Self.label("yt-dlp \(ytdlp ? "있음" : "없음") · ffmpeg \(ffmpeg ? "있음" : "없음")"
-            + ((ytdlp && ffmpeg) ? "" : "  →  터미널에서 brew install yt-dlp ffmpeg"), secondary: !(ytdlp && ffmpeg))
+        updateTools()
+        let checkNow = Self.button("지금 확인", self, #selector(checkTools))
 
         let views: [NSView] = [
             Self.label("음질", bold: true),
@@ -554,7 +554,10 @@ final class PreferencesWindow: PanelController {
             NSStackView(views: [Self.label("시각화 떨어지는 속도"), falloff]),
             NSBox.separator(),
             Self.label("유튜브·라디오", bold: true),
-            tools,
+            check("autoUpdate", "yt-dlp·deno 자동 업데이트 (권장)", ToolUpdater.autoUpdate,
+                  help: "하루 한 번 GitHub에서 최신 버전을 받아 앱 지원 폴더에 둠. 유튜브 재생이 막히면 바로 확인함. 받은 파일은 체크섬이 맞을 때만 설치함"),
+            NSStackView(views: [checkNow, toolsLabel]),
+            ffmpegLabel,
         ]
         let stack = NSStackView(views: views)
         stack.orientation = .vertical
@@ -576,12 +579,41 @@ final class PreferencesWindow: PanelController {
         case "scroll": c.scrollTitle = on
         case "peaks": c.visPeaks = on
         case "remaining": c.showRemaining = on
+        case "autoUpdate": ToolUpdater.autoUpdate = on
         default: break
         }
         updateDevice()
     }
 
     @objc private func falloffChanged() { c.visFalloff = falloff.doubleValue }
+
+    private func updateTools() {
+        func version(_ t: ToolUpdater.Tool) -> String {
+            if let v = ToolUpdater.installedVersion(t), FileManager.default.isExecutableFile(atPath: t.executable.path) { return v }
+            return Tools.path(t.rawValue) != nil ? "시스템 설치본" : "없음"
+        }
+        var text = "yt-dlp \(version(.ytdlp)) · deno \(version(.deno))"
+        if let last = ToolUpdater.lastCheck {
+            text += " · 마지막 확인 " + DateFormatter.localizedString(from: last, dateStyle: .short, timeStyle: .short)
+        }
+        toolsLabel.stringValue = text
+        let ffmpeg = Tools.path("ffmpeg") != nil
+        ffmpegLabel.stringValue = ffmpeg ? "ffmpeg 있음" : "ffmpeg 없음  →  터미널에서 brew install ffmpeg"
+    }
+
+    @objc private func checkTools(_ sender: NSButton) {
+        sender.isEnabled = false
+        toolsLabel.stringValue = "확인 중…"
+        ToolUpdater.check { [weak self] report in
+            sender.isEnabled = true
+            self?.updateTools()
+            if !report.failures.isEmpty {
+                self?.toolsLabel.stringValue += " · 실패: " + report.failures.joined(separator: ", ")
+            } else if report.updated.isEmpty {
+                self?.toolsLabel.stringValue += " · 최신임"
+            }
+        }
+    }
 }
 
 extension NSBox {

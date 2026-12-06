@@ -210,3 +210,13 @@ private func tracks(_ n: Int) -> [Track] {
         #expect(f0 <= 1100 && f1 >= 900)
     }
 }
+
+@Suite struct ChecksumTests {
+    @Test func picksHashForNamedFile() {
+        let a = String(repeating: "a", count: 64), b = String(repeating: "B", count: 64)
+        let sums = "\(a)  yt-dlp\n\(b)  yt-dlp_macos\n"
+        #expect(Checksum.expected(in: sums, for: "yt-dlp_macos") == b.lowercased())
+        #expect(Checksum.expected(in: "\(a) *deno.zip", for: "deno.zip") == a)
+        #expect(Checksum.expected(in: sums, for: "없는파일") == nil)
+    }
+}

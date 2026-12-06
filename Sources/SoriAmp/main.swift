@@ -22,6 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingOpen = []
         }
         NSApp.activate(ignoringOtherApps: true)
+        // yt-dlp·deno를 하루 한 번 최신으로 맞춤
+        ToolUpdater.checkOnLaunch { report in
+            if !report.updated.isEmpty {
+                PlayerController.shared.showFlash("업데이트함: " + report.updated.joined(separator: ", "), seconds: 4)
+            }
+        }
     }
 
     /// Finder에서 파일을 끌어 아이콘에 놓거나 "다음으로 열기"로 열었을 때

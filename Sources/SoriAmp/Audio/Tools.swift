@@ -14,8 +14,15 @@ enum Tools {
         let dirs = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.pyenv/shims",
                     "\(home)/Library/Python/3.12/bin", "\(home)/Library/Python/3.13/bin", "/usr/bin"]
         let candidates = dirs.map { "\($0)/\(name)" }.filter { FileManager.default.isExecutableFile(atPath: $0) }
-        // yt-dlp는 오래된 버전이면 유튜브를 열지 못하므로 여러 개가 깔려 있으면 가장 최신 것을 씀
-        var found = name == "yt-dlp" ? newestYtdlp(candidates) : candidates.first
+        let managed = ToolUpdater.binDir.appendingPathComponent(name).path
+        var found: String?
+        if FileManager.default.isExecutableFile(atPath: managed) {
+            // 앱이 직접 받아 최신으로 유지하는 것을 먼저 씀
+            found = managed
+        } else {
+            // yt-dlp는 오래된 버전이면 유튜브를 열지 못하므로 여러 개가 깔려 있으면 가장 최신 것을 씀
+            found = name == "yt-dlp" ? newestYtdlp(candidates) : candidates.first
+        }
         if found == nil {
             // 마지막 수단: 로그인 셸의 PATH로 찾음
             let r = run("/bin/zsh", ["-lc", "command -v \(name)"], timeout: 5)
@@ -40,6 +47,13 @@ enum Tools {
         return paths.map { ($0, version($0)) }.max { $0.1.lexicographicallyPrecedes($1.1) }?.0
     }
 
+    /// 도구를 새로 설치한 뒤 다시 찾게 함
+    static func resetCache() {
+        lock.lock()
+        cache.removeAll()
+        lock.unlock()
+    }
+
     struct Result {
         var status: Int32
         var stdout: Data
@@ -52,7 +66,8 @@ enum Tools {
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+        // 앱이 받은 deno를 yt-dlp가 찾을 수 있게 bin 폴더를 맨 앞에 둠
+        env["PATH"] = ToolUpdater.binDir.path + ":/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
         p.environment = env
         let out = Pipe()
         let err = Pipe()

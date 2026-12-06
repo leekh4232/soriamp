@@ -8,6 +8,17 @@ extension RGB {
 /// 모든 화면 요소를 코드로 그림. 좌표는 Winamp 원래 크기(메인 창 275×116) 기준이고
 /// 그리기 전에 배율을 곱하므로 창을 키워도 선과 글자가 선명함
 enum Draw {
+    /// 그림을 칸에 꽉 차게(가운데를 잘라) 그림. 유튜브 썸네일처럼 가로로 긴 그림도 정사각형 칸에 맞춤
+    static func image(_ image: NSImage, in r: CGRect) {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return }
+        let k = max(r.width / size.width, r.height / size.height)
+        let crop = CGRect(x: (size.width - r.width / k) / 2, y: (size.height - r.height / k) / 2,
+                          width: r.width / k, height: r.height / k)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: r, from: crop, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
     static func fill(_ r: CGRect, _ c: NSColor) {
         c.setFill()
         r.fill()

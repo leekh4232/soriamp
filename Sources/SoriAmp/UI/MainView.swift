@@ -14,6 +14,11 @@ final class MainView: BaseView {
         static let status = CGRect(x: 24, y: 28, width: 8, height: 8)
         static let time = CGRect(x: 36, y: 24, width: 64, height: 16)
         static let vis = CGRect(x: 24, y: 44, width: 76, height: 16)
+        // 앨범 아트 모드
+        static let art = CGRect(x: 22, y: 24, width: 38, height: 38)
+        static let artStatus = CGRect(x: 63, y: 26, width: 6, height: 6)
+        static let artTime = CGRect(x: 62, y: 31, width: 39, height: 12)
+        static let artVis = CGRect(x: 64, y: 45, width: 36, height: 15)
         static let marquee = CGRect(x: 109, y: 23, width: 157, height: 13)
         static let kbps = CGRect(x: 109, y: 40, width: 20, height: 10)
         static let khz = CGRect(x: 153, y: 40, width: 16, height: 10)
@@ -108,17 +113,23 @@ final class MainView: BaseView {
 
     private func drawLCD(_ t: Theme) {
         Draw.sunken(L.lcd, t, fill: t.display.ns)
+        // 앨범 아트 모드: 왼쪽에 커버, 오른쪽에 상태·시간·작은 스펙트럼
+        let art = controller.visMode == .artwork ? controller.artwork : nil
+        if let art { Draw.image(art, in: L.art) }
+        let status = art == nil ? L.status : L.artStatus
+        let timeRect = art == nil ? L.time : L.artTime
+        let timeSize: CGFloat = art == nil ? 14.5 : 10
         // 재생 상태 아이콘
         let c = t.displayText.ns
         if controller.isResolving {
             let phase = Int(Date().timeIntervalSince1970 * 4) % 2 == 0
-            Draw.icon(.play, in: L.status, phase ? c : t.displayDim.ns)
+            Draw.icon(.play, in: status, phase ? c : t.displayDim.ns)
         } else if controller.isPlaying {
-            Draw.icon(.play, in: L.status, c)
+            Draw.icon(.play, in: status, c)
         } else if controller.isPaused {
-            Draw.icon(.pause, in: L.status, c)
+            Draw.icon(.pause, in: status, c)
         } else {
-            Draw.icon(.stop, in: L.status, t.displayDim.ns)
+            Draw.icon(.stop, in: status, t.displayDim.ns)
         }
         // 시간: 일시정지 중에는 깜빡임
         let hasSource = controller.engine.hasSource
@@ -127,18 +138,17 @@ final class MainView: BaseView {
             let dur = controller.duration
             let remaining = controller.showRemaining && dur > 0
             let s = (remaining ? "-" : " ") + TimeFormat.clock(remaining ? dur - cur : cur)
-            Draw.text(s, in: L.time, size: 14.5, color: c, weight: .semibold, align: .right, mono: true)
+            Draw.text(s, in: timeRect, size: timeSize, color: c, weight: .semibold, align: .right, mono: true)
         }
-        drawVis(t)
+        drawVis(t, in: art == nil ? L.vis : L.artVis, bands: art == nil ? 19 : 9, dots: art == nil)
     }
 
-    private func drawVis(_ t: Theme) {
-        let r = L.vis
+    private func drawVis(_ t: Theme, in r: CGRect, bands: Int, dots showDots: Bool) {
         let mode = controller.visMode
         // 바탕 점무늬
         let dots = t.vis[1].ns
         var y = r.minY + 1
-        while y < r.maxY {
+        while showDots && y < r.maxY {
             var x = r.minX + 1
             while x < r.maxX {
                 Draw.fill(CGRect(x: x, y: y, width: 0.5, height: 0.5), dots)
@@ -148,10 +158,11 @@ final class MainView: BaseView {
         }
         guard mode != .off else { return }
         let snap = controller.engine.visSnapshot()
-        if mode == .spectrum {
-            let fresh = analyzer.bands(snap.samples, count: 19, sampleRate: snap.rate)
+        // 앨범 아트 모드에서도 커버 옆에 작은 스펙트럼을 보여 줌(커버가 없으면 일반 스펙트럼)
+        if mode == .spectrum || mode == .artwork {
+            let fresh = analyzer.bands(snap.samples, count: bands, sampleRate: snap.rate)
             let fall = Float(0.02 + controller.visFalloff * 0.06)
-            for i in 0..<19 {
+            for i in 0..<bands {
                 bars[i] = max(fresh[i], bars[i] - fall)
                 peaks[i] = max(bars[i], peaks[i] - fall * 0.35)
                 let h = CGFloat(bars[i]) * r.height

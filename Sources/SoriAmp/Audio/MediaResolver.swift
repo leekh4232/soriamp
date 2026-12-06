@@ -11,6 +11,7 @@ enum MediaResolver {
         var duration: Double?
         var title: String?
         var artist: String?
+        var thumbnail: URL? = nil
     }
 
     enum Failure: Error, LocalizedError {
@@ -46,13 +47,19 @@ enum MediaResolver {
             let msg = r.stderr.components(separatedBy: .newlines).first { $0.contains("ERROR") } ?? "유튜브 주소를 열 수 없음"
             throw Failure.failed(msg)
         }
+        // 유튜브가 이 시각 전에는 주소를 열어 주지 않음(403). 대개 몇 초 뒤라서 그때까지 기다림
+        if let at = json["available_at"] as? Double {
+            let wait = at - Date().timeIntervalSince1970
+            if wait > 0 && wait < 60 { Thread.sleep(forTimeInterval: wait + 0.5) }
+        }
         let info = StreamInfo(url: url,
                               sampleRate: (json["asr"] as? Double) ?? 48000,
                               channels: (json["audio_channels"] as? Int) ?? 2,
                               bitrateKbps: Int((json["abr"] as? Double) ?? 0),
                               duration: json["duration"] as? Double,
                               title: json["track"] as? String ?? json["title"] as? String,
-                              artist: json["artist"] as? String ?? json["uploader"] as? String ?? json["channel"] as? String)
+                              artist: json["artist"] as? String ?? json["uploader"] as? String ?? json["channel"] as? String,
+                              thumbnail: (json["thumbnail"] as? String).flatMap(URL.init(string:)))
         cacheLock.lock()
         youtubeCache[key] = (info, Date())
         cacheLock.unlock()

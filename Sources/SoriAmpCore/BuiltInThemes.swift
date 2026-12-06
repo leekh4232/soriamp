@@ -82,14 +82,14 @@ extension Theme {
         vis: ["#000000", "#008080", "#000000", "#00C0C0", "#000000", "#00C0C0", "#000000", "#00C0C0", "#000000", "#00C0C0", "#000000", "#00C0C0", "#000000", "#00C0C0", "#000000", "#00C0C0", "#000000", "#00C0C0", "#00C0C0", "#00C0C0", "#00C0C0", "#00C0C0", "#00C0C0", "#008080"].map { RGB(hex: $0)! }
     )
 
-    public static let garfield = Theme(
-        name: "가필드", inspiredBy: "Garfield",
-        body: RGB(hex: "#FE9800")!, bodyLight: RGB(hex: "#FFC25A")!, bodyDark: RGB(hex: "#B05A00")!,
-        titleActive: RGB(hex: "#2990EC")!, titleInactive: RGB(hex: "#5A8CC0")!, titleText: RGB(hex: "#FFFFFF")!,
-        display: RGB(hex: "#000000")!, displayText: RGB(hex: "#F4F4F4")!, displayDim: RGB(hex: "#F4F4F4")!.mixed(with: RGB(hex: "#000000")!, 0.78),
-        button: RGB(hex: "#FFB13B")!, buttonText: RGB(hex: "#2A1600")!, accent: RGB(hex: "#FF3B30")!,
-        listText: RGB(hex: "#FF0000")!, listCurrent: RGB(hex: "#FFFFFF")!, listBackground: RGB(hex: "#000000")!, listSelected: RGB(hex: "#FFCF00")!,
-        vis: ["#000000", "#182129", "#EF3110", "#CE2910", "#D65A00", "#D66600", "#D67300", "#C67B08", "#DEA518", "#D6B521", "#BDDE29", "#94DE21", "#29CE10", "#32BE10", "#39B510", "#319C08", "#299400", "#188408", "#FFFFFF", "#D6D6DE", "#B5BDBD", "#A0AAAF", "#949CA5", "#969696"].map { RGB(hex: $0)! }
+    public static let nucleoSilver = Theme(
+        name: "뉴클레오 실버", inspiredBy: "Nucleo NLog v1.02",
+        body: RGB(hex: "#C7C1B8")!, bodyLight: RGB(hex: "#EDEBE8")!, bodyDark: RGB(hex: "#948C82")!,
+        titleActive: RGB(hex: "#F5DEB6")!, titleInactive: RGB(hex: "#DCD8D3")!, titleText: RGB(hex: "#56391D")!,
+        display: RGB(hex: "#F4E6C0")!, displayText: RGB(hex: "#56391D")!, displayDim: RGB(hex: "#56391D")!.mixed(with: RGB(hex: "#F4E6C0")!, 0.78),
+        button: RGB(hex: "#DCD8D3")!, buttonText: RGB(hex: "#3A3530")!, accent: RGB(hex: "#A28757")!,
+        listText: RGB(hex: "#A28757")!, listCurrent: RGB(hex: "#56391D")!, listBackground: RGB(hex: "#F4D9A9")!, listSelected: RGB(hex: "#E5C792")!,
+        vis: ["#F4D9A9", "#F4D9A9", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#A28757", "#DAC090", "#D0B585", "#C3A878", "#AF9565", "#A28757", "#BEA373"].map { RGB(hex: $0)! }
     )
 
     public static let aqua = Theme(
@@ -102,5 +102,5 @@ extension Theme {
         vis: ["#7C7C7C", "#000000", "#737373", "#848484", "#939393", "#A2A2A2", "#B1B1B1", "#C0C0C0", "#CECECE", "#D7D7D7", "#E0E0E0", "#E0E0E0", "#D2D2D2", "#C3C3C3", "#B4B4B4", "#A5A5A5", "#7C7C7C", "#737373", "#696969", "#E0E0E0", "#E0E0E0", "#E0E0E0", "#E0E0E0", "#84CBFC"].map { RGB(hex: $0)! }
     )
 
-    public static let builtIns: [Theme] = [.base291, .bento, .nucleo, .winamp3, .darkamp, .zelda, .deusex, .microchip, .garfield, .aqua]
+    public static let builtIns: [Theme] = [.base291, .bento, .nucleo, .winamp3, .darkamp, .zelda, .deusex, .microchip, .nucleoSilver, .aqua]
 }

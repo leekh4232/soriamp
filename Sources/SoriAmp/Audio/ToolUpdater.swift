@@ -1,0 +1,169 @@
+import CryptoKit
+import Foundation
+import SoriAmpCore
+
+/// yt-dlp와 deno를 앱 지원 폴더(bin)에 직접 받아 최신으로 유지함
+/// 유튜브는 자주 바뀌어서 yt-dlp가 오래되면 재생이 막힘. deno는 yt-dlp가 유튜브를 해석할 때 쓰는 JS 런타임
+/// 받은 파일은 릴리스에 함께 올라오는 SHA-256 체크섬과 맞을 때만 설치함
+enum ToolUpdater {
+    static let binDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("SoriAmp/bin")
+
+    private static let defaults = UserDefaults.standard
+    private static let queue = DispatchQueue(label: "SoriAmp.ToolUpdater")
+    private static var running = false
+    private static let checkInterval: TimeInterval = 24 * 3600
+
+    static var autoUpdate: Bool {
+        get { defaults.object(forKey: "tools.autoUpdate") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "tools.autoUpdate") }
+    }
+
+    static func installedVersion(_ tool: Tool) -> String? { defaults.string(forKey: "tools.\(tool.rawValue).version") }
+    static var lastCheck: Date? { defaults.object(forKey: "tools.lastCheck") as? Date }
+
+    enum Tool: String, CaseIterable {
+        case ytdlp = "yt-dlp", deno
+
+        var executable: URL { ToolUpdater.binDir.appendingPathComponent(rawValue) }
+        fileprivate var repo: String { self == .ytdlp ? "yt-dlp/yt-dlp" : "denoland/deno" }
+    }
+
+    struct Report {
+        var updated: [String] = []
+        var failures: [String] = []
+    }
+
+    /// 앱을 켤 때: 자동 업데이트가 켜져 있고 마지막 확인 뒤 하루가 지났으면 뒤에서 확인함
+    static func checkOnLaunch(done: @escaping (Report) -> Void) {
+        guard autoUpdate else { return }
+        let missing = Tool.allCases.contains { !FileManager.default.isExecutableFile(atPath: $0.executable.path) }
+        if !missing, let last = lastCheck, Date().timeIntervalSince(last) < checkInterval { return }
+        check(done: done)
+    }
+
+    /// 유튜브 재생이 실패했을 때: 10분에 한 번까지만 확인함. 새 버전을 설치했으면 true
+    static func checkAfterFailure(done: @escaping (Bool) -> Void) {
+        guard autoUpdate else { done(false); return }
+        if let last = lastCheck, Date().timeIntervalSince(last) < 600 { done(false); return }
+        check { done(!$0.updated.isEmpty) }
+    }
+
+    /// 최신 버전을 확인하고 필요하면 설치함. 끝나면 메인 스레드에서 done을 부름
+    static func check(done: @escaping (Report) -> Void) {
+        queue.async {
+            // 이미 확인 중이면 기다리게 하지 않고 바로 돌려줌
+            guard !running else { DispatchQueue.main.async { done(Report()) }; return }
+            running = true
+            var report = Report()
+            for tool in Tool.allCases {
+                do {
+                    if let v = try update(tool) { report.updated.append("\(tool.rawValue) \(v)") }
+                } catch {
+                    report.failures.append("\(tool.rawValue): \(error.localizedDescription)")
+                }
+            }
+            defaults.set(Date(), forKey: "tools.lastCheck")
+            running = false
+            if !report.updated.isEmpty { Tools.resetCache() }
+            DispatchQueue.main.async { done(report) }
+        }
+    }
+
+    // MARK: 설치
+
+    private struct Failure: LocalizedError {
+        var errorDescription: String?
+        init(_ s: String) { errorDescription = s }
+    }
+
+    /// 새 버전을 설치했으면 그 버전, 이미 최신이면 nil
+    private static func update(_ tool: Tool) throws -> String? {
+        let release = try json(URL(string: "https://api.github.com/repos/\(tool.repo)/releases/latest")!)
+        guard let tag = release["tag_name"] as? String,
+              let assets = release["assets"] as? [[String: Any]] else { throw Failure("릴리스 정보를 읽을 수 없음") }
+        let fm = FileManager.default
+        if tag == installedVersion(tool), fm.isExecutableFile(atPath: tool.executable.path) { return nil }
+
+        func asset(_ name: String) throws -> URL {
+            guard let s = assets.first(where: { $0["name"] as? String == name })?["browser_download_url"] as? String,
+                  let u = URL(string: s) else { throw Failure("\(name) 파일이 릴리스에 없음") }
+            return u
+        }
+        let name: String
+        let sumsName: String
+        switch tool {
+        case .ytdlp:
+            // 파이썬 없이 혼자 도는 맥용 실행 파일(Apple Silicon·Intel 공용)
+            name = "yt-dlp_macos"
+            sumsName = "SHA2-256SUMS"
+        case .deno:
+            #if arch(arm64)
+            name = "deno-aarch64-apple-darwin.zip"
+            #else
+            name = "deno-x86_64-apple-darwin.zip"
+            #endif
+            sumsName = name + ".sha256sum"
+        }
+        let sums = String(decoding: try download(asset(sumsName)), as: UTF8.self)
+        guard let expected = Checksum.expected(in: sums, for: name) else { throw Failure("체크섬을 찾을 수 없음") }
+        let data = try download(asset(name))
+        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard actual == expected else { throw Failure("체크섬이 맞지 않아 설치하지 않음") }
+
+        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let work = fm.temporaryDirectory.appendingPathComponent("SoriAmp-\(UUID().uuidString)")
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        let fresh: URL
+        if name.hasSuffix(".zip") {
+            let zip = work.appendingPathComponent(name)
+            try data.write(to: zip)
+            let r = Tools.run("/usr/bin/ditto", ["-x", "-k", zip.path, work.path], timeout: 120)
+            fresh = work.appendingPathComponent(tool.rawValue)
+            guard r.status == 0, fm.fileExists(atPath: fresh.path) else { throw Failure("압축을 풀 수 없음") }
+        } else {
+            fresh = work.appendingPathComponent(tool.rawValue)
+            try data.write(to: fresh)
+        }
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fresh.path)
+        // 받은 파일이 실제로 도는지 확인한 뒤에 교체함
+        let test = Tools.run(fresh.path, ["--version"], timeout: 60)
+        guard test.status == 0 else { throw Failure("받은 파일이 실행되지 않음") }
+        if fm.fileExists(atPath: tool.executable.path) {
+            _ = try fm.replaceItemAt(tool.executable, withItemAt: fresh)
+        } else {
+            try fm.moveItem(at: fresh, to: tool.executable)
+        }
+        defaults.set(tag, forKey: "tools.\(tool.rawValue).version")
+        return tag
+    }
+
+    // MARK: 네트워크
+
+    private static func download(_ url: URL) throws -> Data {
+        var req = URLRequest(url: url, timeoutInterval: 300)
+        req.setValue("SoriAmp/1.0", forHTTPHeaderField: "User-Agent")
+        var result: Result<Data, Error> = .failure(Failure("내려받기 실패"))
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            if let error {
+                result = .failure(error)
+            } else if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                result = .failure(Failure("서버 응답 \(http.statusCode)"))
+            } else if let data {
+                result = .success(data)
+            }
+            sem.signal()
+        }.resume()
+        sem.wait()
+        return try result.get()
+    }
+
+    private static func json(_ url: URL) throws -> [String: Any] {
+        guard let obj = try JSONSerialization.jsonObject(with: download(url)) as? [String: Any] else {
+            throw Failure("릴리스 정보를 읽을 수 없음")
+        }
+        return obj
+    }
+}

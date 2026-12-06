@@ -9,12 +9,14 @@ extension Notification.Name {
 enum VisMode: String, CaseIterable {
     case spectrum
     case oscilloscope
+    case artwork
     case off
 
     var label: String {
         switch self {
         case .spectrum: return "스펙트럼"
         case .oscilloscope: return "오실로스코프"
+        case .artwork: return "앨범 아트"
         case .off: return "끄기"
         }
     }
@@ -72,6 +74,9 @@ final class PlayerController {
     private(set) var channels = 0
     /// 라디오 방송국이 보내는 현재 곡 제목
     private(set) var streamTitle: String?
+    /// 지금 곡의 앨범 아트(없으면 nil)
+    private(set) var artwork: NSImage?
+    private var artworkToken = 0
     /// 유튜브·라디오 주소를 확인하는 동안 true
     private(set) var isResolving = false
 
@@ -199,7 +204,7 @@ final class PlayerController {
     }
 
     /// 재생목록의 i번째 곡을 불러와 재생
-    func playIndex(_ i: Int, autoplay: Bool = true) {
+    func playIndex(_ i: Int, autoplay: Bool = true, retried: Bool = false) {
         guard playlist.tracks.indices.contains(i) else { return }
         let track = playlist.tracks[i]
         playlist.currentIndex = i
@@ -207,6 +212,9 @@ final class PlayerController {
         resolveToken += 1
         let token = resolveToken
         engine.stop()
+        artworkToken += 1
+        artwork = nil
+        if track.url.isFileURL { loadArtwork { Artwork.forFile(track.url) } }
 
         if eqAuto, track.url.isFileURL, let p = autoPresets[track.url.path] { apply(p) }
 
@@ -247,14 +255,45 @@ final class PlayerController {
                     if track.source == .radio, t.title == nil { t.title = info.title }
                     t.duration = info.duration ?? t.duration
                     self.playlist.update(t)
+                    if let thumb = info.thumbnail { self.loadArtwork { Artwork.download(thumb) } }
                     self.engine.loadStream(info.url, sampleRate: info.sampleRate, channels: info.channels,
                                            duration: info.duration, live: track.source == .radio)
                     self.setFormat(kbps: info.bitrateKbps)
                     if autoplay { self.engine.play() }
                 case .failure(let e):
+                    if track.source == .youtube, !retried {
+                        // yt-dlp가 오래돼서 막혔을 수 있으므로 최신 버전을 받아 보고 한 번 더 시도함
+                        self.isResolving = true
+                        self.showFlash("yt-dlp 업데이트 확인 중…", seconds: 60)
+                        ToolUpdater.checkAfterFailure { updated in
+                            guard token == self.resolveToken else { return }
+                            self.isResolving = false
+                            if updated {
+                                self.showFlash("yt-dlp를 새 버전으로 바꿔 다시 시도함", seconds: 3)
+                                self.playIndex(i, autoplay: autoplay, retried: true)
+                            } else {
+                                self.showFlash(e.localizedDescription, seconds: 5)
+                                self.skipAfterFailure(from: i)
+                            }
+                            self.changed()
+                        }
+                        return
+                    }
                     self.showFlash(e.localizedDescription, seconds: 5)
                     if track.source != .radio { self.skipAfterFailure(from: i) }
                 }
+                self.changed()
+            }
+        }
+    }
+
+    private func loadArtwork(_ find: @escaping () -> NSImage?) {
+        let token = artworkToken
+        DispatchQueue.global(qos: .utility).async {
+            let image = find()
+            DispatchQueue.main.async {
+                guard token == self.artworkToken, let image else { return }
+                self.artwork = image
                 self.changed()
             }
         }
