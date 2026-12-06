@@ -1,0 +1,366 @@
+import AVFoundation
+import SoriAmpCore
+
+/// 재생 엔진: 플레이어 → 10밴드 EQ → 믹서 → 출력
+/// 내부 처리는 모두 32비트 부동소수점이고, EQ를 끄면 EQ 단계는 신호를 그대로 통과시킴
+final class AudioEngine {
+    enum State {
+        case stopped
+        case playing
+        case paused
+    }
+
+    private(set) var state: State = .stopped
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let eq = AVAudioUnitEQ(numberOfBands: 10)
+    private var graphFormat: AVAudioFormat?
+
+    private var file: AVAudioFile?
+    private var stream: StreamDecoder?
+    private var streamURL: URL?
+    private var streamEnded = false
+    private var startSeconds: Double = 0
+    private var generation = 0
+    private var ignoreConfigChangeUntil = Date.distantPast
+
+    private(set) var duration: Double = 0
+    private(set) var sourceSampleRate: Double = 0
+    private(set) var sourceChannels = 0
+    private(set) var sourceBitDepth = 0
+    private(set) var isLive = false
+
+    var hasSource: Bool { file != nil || streamURL != nil }
+    var canSeek: Bool { file != nil || (streamURL != nil && !isLive && duration > 0) }
+
+    /// 곡이 끝까지 재생됨
+    var onFinish: (() -> Void)?
+    var onStreamTitle: ((String) -> Void)?
+    var onError: ((String) -> Void)?
+
+    /// 출력 장치 샘플레이트를 곡에 맞출지(설정)
+    var matchDeviceRate = true
+
+    private let visLock = NSLock()
+    private var visSamples = [Float](repeating: 0, count: 1024)
+
+    init() {
+        engine.attach(player)
+        engine.attach(eq)
+        for (i, band) in eq.bands.enumerated() {
+            band.filterType = .parametric
+            band.frequency = Float(EQPreset.frequencies[i])
+            band.bandwidth = 1.0
+            band.gain = 0
+            band.bypass = false
+        }
+        connectGraph(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!)
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                               queue: .main) { [weak self] _ in self?.handleConfigurationChange() }
+    }
+
+    // MARK: 그래프
+
+    private func connectGraph(_ f: AVAudioFormat) {
+        eq.removeTap(onBus: 0)
+        engine.disconnectNodeOutput(player)
+        engine.disconnectNodeOutput(eq)
+        engine.connect(player, to: eq, format: f)
+        engine.connect(eq, to: engine.mainMixerNode, format: f)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+        // 시각화용 복사본. 소리에는 영향 없음
+        eq.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.capture(buf) }
+        graphFormat = f
+    }
+
+    /// 곡 형식에 맞게 그래프와 출력 장치 샘플레이트를 맞춤
+    private func prepare(for f: AVAudioFormat) {
+        let wantRate = matchDeviceRate && abs(OutputDevice.currentRate - f.sampleRate) >= 0.5
+            && OutputDevice.supports(f.sampleRate)
+        if let g = graphFormat, g.sampleRate == f.sampleRate, g.channelCount == f.channelCount, !wantRate {
+            startEngine()
+            return
+        }
+        ignoreConfigChangeUntil = Date().addingTimeInterval(1.5)
+        engine.stop()
+        if wantRate { OutputDevice.setRate(f.sampleRate) }
+        connectGraph(f)
+        startEngine()
+    }
+
+    private func startEngine() {
+        guard !engine.isRunning else { return }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            onError?("오디오 출력 장치를 열 수 없음: \(error.localizedDescription)")
+        }
+    }
+
+    /// 헤드폰 연결 같은 장치 변경 뒤에 엔진을 다시 세우고 같은 위치에서 이어 재생
+    private func handleConfigurationChange() {
+        guard Date() > ignoreConfigChangeUntil else { return }
+        let t = currentTime
+        let was = state
+        engine.stop()
+        if let g = graphFormat {
+            if matchDeviceRate { OutputDevice.setRate(g.sampleRate) }
+            connectGraph(g)
+        }
+        startEngine()
+        guard was != .stopped, hasSource else { return }
+        restart(at: t, play: was == .playing)
+    }
+
+    // MARK: 불러오기
+
+    func loadFile(_ url: URL) throws {
+        stop()
+        let f = try AVAudioFile(forReading: url)
+        file = f
+        stream = nil
+        streamURL = nil
+        isLive = false
+        let rate = f.processingFormat.sampleRate
+        duration = Double(f.length) / rate
+        sourceSampleRate = f.fileFormat.sampleRate
+        sourceChannels = Int(f.fileFormat.channelCount)
+        sourceBitDepth = Int(f.fileFormat.streamDescription.pointee.mBitsPerChannel)
+        startSeconds = 0
+        prepare(for: f.processingFormat)
+    }
+
+    /// 인터넷 주소. live이면 라디오처럼 끝이 없고 탐색할 수 없음
+    func loadStream(_ url: URL, sampleRate: Double, channels: Int, duration: Double?, live: Bool) {
+        stop()
+        file = nil
+        streamURL = url
+        isLive = live
+        self.duration = duration ?? 0
+        sourceSampleRate = sampleRate
+        sourceChannels = channels
+        sourceBitDepth = 0
+        startSeconds = 0
+        prepare(for: AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!)
+    }
+
+    func unload() {
+        stop()
+        file = nil
+        streamURL = nil
+        duration = 0
+        sourceSampleRate = 0
+        sourceChannels = 0
+    }
+
+    // MARK: 재생 조작
+
+    func play() {
+        guard hasSource else { return }
+        switch state {
+        case .paused:
+            if streamURL != nil && streamEnded {
+                restart(at: currentTime, play: true)
+            } else {
+                player.play()
+                state = .playing
+            }
+        case .playing:
+            restart(at: 0, play: true)  // Winamp처럼 재생 중에 누르면 처음부터
+        case .stopped:
+            restart(at: startSeconds, play: true)
+        }
+    }
+
+    func pause() {
+        switch state {
+        case .playing:
+            player.pause()
+            state = .paused
+        case .paused:
+            play()
+        case .stopped:
+            break
+        }
+    }
+
+    func stop() {
+        generation += 1
+        stream?.stop()
+        stream = nil
+        player.stop()
+        state = .stopped
+        startSeconds = 0
+        clearVis()
+    }
+
+    func seek(to t: Double) {
+        guard canSeek else { return }
+        let target = max(0, min(t, max(0, duration - 0.05)))
+        if state == .stopped {
+            startSeconds = target
+            return
+        }
+        restart(at: target, play: state == .playing)
+    }
+
+    private func restart(at t: Double, play: Bool) {
+        generation += 1
+        let gen = generation
+        stream?.stop()
+        stream = nil
+        player.stop()
+        startEngine()
+        startSeconds = t
+        state = play ? .playing : .paused
+
+        if let file {
+            let rate = file.processingFormat.sampleRate
+            let frame = AVAudioFramePosition(t * rate)
+            let remaining = file.length - frame
+            guard remaining > 0 else {
+                DispatchQueue.main.async { [weak self] in self?.finished(gen) }
+                return
+            }
+            player.scheduleSegment(file, startingFrame: frame, frameCount: AVAudioFrameCount(remaining), at: nil,
+                                   completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                DispatchQueue.main.async { self?.finished(gen) }
+            }
+            if play { player.play() }
+        } else if let url = streamURL {
+            startStream(url, at: t, gen: gen, play: play)
+        }
+    }
+
+    private func startStream(_ url: URL, at t: Double, gen: Int, play: Bool) {
+        guard let rate = graphFormat?.sampleRate else { return }
+        let dec = StreamDecoder(url: url, sampleRate: rate, startAt: isLive ? 0 : t)
+        streamEnded = false
+        var started = false
+        var pending = 0
+        let pendingLock = NSLock()
+
+        dec.onBuffer = { [weak self, weak dec] buf in
+            guard let self else { return }
+            pendingLock.lock(); pending += 1; pendingLock.unlock()
+            let frames = Int(buf.frameLength)
+            self.player.scheduleBuffer(buf, at: nil, options: [], completionCallbackType: .dataPlayedBack) { _ in
+                dec?.bufferPlayed(frames: frames)
+                pendingLock.lock(); pending -= 1; let left = pending; pendingLock.unlock()
+                DispatchQueue.main.async {
+                    guard self.generation == gen, self.streamEnded, left == 0 else { return }
+                    if self.isLive {
+                        self.onError?("방송 연결이 끊어짐")
+                        self.stop()
+                    } else {
+                        self.finished(gen)
+                    }
+                }
+            }
+            if !started {
+                started = true
+                // 첫 소리가 준비된 뒤에 재생을 시작해야 시간 표시가 앞서 나가지 않음
+                DispatchQueue.main.async {
+                    if self.generation == gen && self.state == .playing { self.player.play() }
+                }
+            }
+        }
+        dec.onEnd = { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.generation == gen else { return }
+                self.streamEnded = true
+                pendingLock.lock(); let left = pending; pendingLock.unlock()
+                if left == 0 {
+                    if !started {
+                        self.onError?(error.map { "재생할 수 없음: \($0)" } ?? "스트림을 열 수 없음")
+                        self.stop()
+                    } else if self.isLive {
+                        self.onError?("방송 연결이 끊어짐")
+                        self.stop()
+                    } else {
+                        self.finished(gen)
+                    }
+                }
+            }
+        }
+        dec.onTitle = { [weak self] title in
+            DispatchQueue.main.async {
+                guard let self, self.generation == gen else { return }
+                self.onStreamTitle?(title)
+            }
+        }
+        do {
+            try dec.start()
+            stream = dec
+        } catch {
+            onError?(error.localizedDescription)
+            stop()
+        }
+        _ = play
+    }
+
+    private func finished(_ gen: Int) {
+        guard gen == generation else { return }
+        stop()
+        onFinish?()
+    }
+
+    var currentTime: Double {
+        guard hasSource else { return 0 }
+        if state != .stopped, let nt = player.lastRenderTime, let pt = player.playerTime(forNodeTime: nt),
+           pt.sampleRate > 0 {
+            let t = startSeconds + Double(pt.sampleTime) / pt.sampleRate
+            return duration > 0 ? min(max(0, t), duration) : max(0, t)
+        }
+        return startSeconds
+    }
+
+    // MARK: 소리 조절
+
+    /// 0~1. 1이면 신호를 그대로 보냄
+    func setVolume(_ v: Double) { player.volume = Float(max(0, min(1, v))) }
+
+    /// -1(왼쪽) ~ 1(오른쪽)
+    func setBalance(_ b: Double) { player.pan = Float(max(-1, min(1, b))) }
+
+    func setEQ(enabled: Bool, preamp: Double, bands: [Double]) {
+        eq.bypass = !enabled
+        eq.globalGain = Float(preamp)
+        for (i, g) in bands.prefix(10).enumerated() { eq.bands[i].gain = Float(g) }
+    }
+
+    // MARK: 시각화
+
+    private func capture(_ buf: AVAudioPCMBuffer) {
+        guard let ch = buf.floatChannelData else { return }
+        let n = Int(buf.frameLength)
+        let chans = Int(buf.format.channelCount)
+        guard n > 0, chans > 0 else { return }
+        var mono = [Float](repeating: 0, count: n)
+        for c in 0..<chans {
+            let p = ch[c]
+            for i in 0..<n { mono[i] += p[i] }
+        }
+        let k = 1 / Float(chans)
+        for i in 0..<n { mono[i] *= k }
+        visLock.lock()
+        visSamples = mono
+        visLock.unlock()
+    }
+
+    private func clearVis() {
+        visLock.lock()
+        visSamples = [Float](repeating: 0, count: 1024)
+        visLock.unlock()
+    }
+
+    /// 최근 출력 신호와 그 샘플레이트
+    func visSnapshot() -> (samples: [Float], rate: Double) {
+        visLock.lock(); defer { visLock.unlock() }
+        let s = state == .playing ? visSamples : [Float](repeating: 0, count: 1024)
+        return (s, graphFormat?.sampleRate ?? 44100)
+    }
+
+    var outputRate: Double { OutputDevice.currentRate }
+}

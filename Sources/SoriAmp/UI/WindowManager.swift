@@ -1,0 +1,308 @@
+import AppKit
+import SoriAmpCore
+
+/// 세 창의 위치·크기·배율·붙이기를 관리
+/// 배율은 세 창이 함께 쓰므로 붙어 있는 창들의 모양이 항상 맞음
+final class WindowManager: NSObject, NSWindowDelegate {
+    static let shared = WindowManager()
+
+    static let minScale: CGFloat = 1
+    static let maxScale: CGFloat = 6
+    /// 처음 실행할 때와 "기본 크기"의 배율
+    static let defaultScale: CGFloat = 1.75
+
+    private(set) var scale: CGFloat = 2
+    private(set) var windows: [WindowKind: SkinWindow] = [:]
+    private var shaded: Set<WindowKind> = []
+    private(set) var playlistSize = CGSize(width: 275, height: 203)
+    private(set) var alwaysOnTop = false
+    private let defaults = UserDefaults.standard
+    private var timer: Timer?
+    private var frameCount = 0
+
+    // 끌기 상태
+    private var dragKind: WindowKind?
+    private var dragGroup: [WindowKind] = []
+    private var dragStartFrames: [WindowKind: NSRect] = [:]
+    private var dragStartMouse = NSPoint.zero
+    private var resizeStartScale: CGFloat = 1
+    private var resizeStartSize = CGSize.zero
+
+    func setup() {
+        let views: [WindowKind: BaseView] = [.main: MainView(), .eq: EQView(), .playlist: PlaylistView()]
+        for k in WindowKind.allCases {
+            let w = SkinWindow(kind: k, view: views[k]!)
+            w.delegate = self
+            w.title = k == .main ? "SoriAmp" : (k == .eq ? "이퀄라이저" : "재생목록")
+            windows[k] = w
+        }
+        restore()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer!, forMode: .eventTracking)
+    }
+
+    private func tick() {
+        frameCount += 1
+        windows[.main]?.contentView?.needsDisplay = true
+        if frameCount % 8 == 0 {
+            windows[.playlist]?.contentView?.needsDisplay = true
+            PlayerController.shared.noteHealthyPlayback()
+        }
+    }
+
+    // MARK: 크기
+
+    func baseSize(_ k: WindowKind) -> CGSize {
+        switch k {
+        case .main, .eq: return CGSize(width: 275, height: shaded.contains(k) ? 14 : 116)
+        case .playlist: return CGSize(width: playlistSize.width, height: shaded.contains(k) ? 14 : playlistSize.height)
+        }
+    }
+
+    private func pixelSize(_ k: WindowKind) -> NSSize {
+        let b = baseSize(k)
+        return NSSize(width: (b.width * scale).rounded(), height: (b.height * scale).rounded())
+    }
+
+    func isShaded(_ k: WindowKind) -> Bool { shaded.contains(k) }
+
+    func isVisible(_ k: WindowKind) -> Bool { windows[k]?.isVisible ?? false }
+
+    private var visibleKinds: [WindowKind] { WindowKind.allCases.filter { isVisible($0) } }
+
+    private func topLeft(_ k: WindowKind) -> NSPoint {
+        let f = windows[k]!.frame
+        return NSPoint(x: f.minX, y: f.maxY)
+    }
+
+    private func setFrame(_ k: WindowKind, topLeft tl: NSPoint, size: NSSize) {
+        windows[k]!.setFrame(NSRect(x: tl.x, y: tl.y - size.height, width: size.width, height: size.height),
+                             display: true)
+    }
+
+    /// 창 높이가 바뀔 때 위쪽은 그대로 두고, 바로 아래 붙어 있던 창들을 함께 올리거나 내림
+    private func resize(_ k: WindowKind, to size: NSSize) {
+        let old = windows[k]!.frame
+        let new = NSRect(x: old.minX, y: old.maxY - size.height, width: size.width, height: size.height)
+        let dy = new.minY - old.minY
+        var below: [WindowKind] = []
+        if abs(dy) > 0.5 {
+            var frontier = [old]
+            var seen: Set<WindowKind> = [k]
+            while let r = frontier.popLast() {
+                for o in visibleKinds where !seen.contains(o) {
+                    let f = windows[o]!.frame
+                    let overlapX = f.minX < r.maxX - 1 && f.maxX > r.minX + 1
+                    if overlapX && abs(f.maxY - r.minY) <= 1 {
+                        seen.insert(o)
+                        below.append(o)
+                        frontier.append(f)
+                    }
+                }
+            }
+        }
+        windows[k]!.setFrame(new, display: true)
+        for o in below {
+            let f = windows[o]!.frame
+            windows[o]!.setFrameOrigin(NSPoint(x: f.minX, y: f.minY + dy))
+        }
+        save()
+    }
+
+    /// 모든 창의 배율을 바꿈. anchor 창의 왼쪽 위를 기준으로 다른 창의 상대 위치도 같은 비율로 늘림
+    func setScale(_ s: CGFloat, anchor: WindowKind = .main) {
+        let new = max(Self.minScale, min(Self.maxScale, s))
+        guard abs(new - scale) > 0.001 else { return }
+        let ratio = new / scale
+        let a = topLeft(anchor)
+        var tls: [WindowKind: NSPoint] = [:]
+        for k in WindowKind.allCases {
+            let tl = topLeft(k)
+            tls[k] = NSPoint(x: a.x + (tl.x - a.x) * ratio, y: a.y + (tl.y - a.y) * ratio)
+        }
+        scale = new
+        for k in WindowKind.allCases {
+            setFrame(k, topLeft: tls[k]!, size: pixelSize(k))
+            windows[k]?.contentView?.needsDisplay = true
+        }
+        save()
+    }
+
+    func toggleShade(_ k: WindowKind) {
+        if shaded.contains(k) { shaded.remove(k) } else { shaded.insert(k) }
+        resize(k, to: pixelSize(k))
+        windows[k]?.contentView?.needsDisplay = true
+    }
+
+    func setVisible(_ k: WindowKind, _ on: Bool) {
+        guard k != .main, let w = windows[k] else { return }
+        if on {
+            w.orderFront(nil)
+        } else {
+            w.orderOut(nil)
+        }
+        save()
+        PlayerController.shared.changed()
+    }
+
+    func toggleVisible(_ k: WindowKind) { setVisible(k, !isVisible(k)) }
+
+    func setAlwaysOnTop(_ on: Bool) {
+        alwaysOnTop = on
+        for w in windows.values { w.level = on ? .floating : .normal }
+        save()
+        PlayerController.shared.changed()
+    }
+
+    func setPlaylistSize(_ s: CGSize) {
+        playlistSize = CGSize(width: max(275, s.width.rounded()), height: max(116, s.height.rounded()))
+        resize(.playlist, to: pixelSize(.playlist))
+    }
+
+    func minimizeAll() {
+        windows[.main]?.miniaturize(nil)
+    }
+
+    // MARK: 끌어서 옮기기
+
+    /// 메인 창을 끌면 붙어 있는 창이 함께 움직임. shift를 누르면 혼자 움직임
+    func beginDrag(_ k: WindowKind, alone: Bool) {
+        dragKind = k
+        dragStartMouse = NSEvent.mouseLocation
+        let kinds = visibleKinds
+        if k == .main && !alone {
+            let rects = kinds.map { windows[$0]!.frame }
+            let idx = kinds.firstIndex(of: .main)!
+            dragGroup = Snap.connected(from: idx, rects: rects, tolerance: 1.5).map { kinds[$0] }
+        } else {
+            dragGroup = [k]
+        }
+        dragStartFrames = Dictionary(uniqueKeysWithValues: kinds.map { ($0, windows[$0]!.frame) })
+    }
+
+    func continueDrag() {
+        guard let k = dragKind, let start = dragStartFrames[k] else { return }
+        let m = NSEvent.mouseLocation
+        var dx = m.x - dragStartMouse.x
+        var dy = m.y - dragStartMouse.y
+        let moving = start.offsetBy(dx: dx, dy: dy)
+        let others = visibleKinds.filter { !dragGroup.contains($0) }.map { windows[$0]!.frame }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let snap = Snap.offset(for: moving, targets: others, bounds: screens, threshold: 10)
+        dx += snap.width
+        dy += snap.height
+        for g in dragGroup {
+            if let f = dragStartFrames[g] { windows[g]!.setFrameOrigin(NSPoint(x: f.minX + dx, y: f.minY + dy)) }
+        }
+    }
+
+    func endDrag() {
+        dragKind = nil
+        dragGroup = []
+        save()
+    }
+
+    // MARK: 끌어서 크기 바꾸기
+
+    func beginResize(_ k: WindowKind) {
+        dragKind = k
+        dragStartMouse = NSEvent.mouseLocation
+        resizeStartScale = scale
+        resizeStartSize = playlistSize
+    }
+
+    func continueResize() {
+        guard let k = dragKind else { return }
+        let m = NSEvent.mouseLocation
+        let dx = m.x - dragStartMouse.x
+        let dy = dragStartMouse.y - m.y
+        if k == .playlist {
+            setPlaylistSize(CGSize(width: resizeStartSize.width + dx / scale, height: resizeStartSize.height + dy / scale))
+        } else {
+            // 메인·EQ 창은 모양을 유지한 채 전체 배율을 바꿈
+            let startWidth = 275 * resizeStartScale
+            setScale(resizeStartScale * (startWidth + dx) / startWidth, anchor: k)
+        }
+    }
+
+    // MARK: 저장·복원
+
+    func save() {
+        guard windows.count == 3 else { return }
+        defaults.set(Double(scale), forKey: "scale")
+        defaults.set([Double(playlistSize.width), Double(playlistSize.height)], forKey: "playlistSize")
+        defaults.set(shaded.map(\.rawValue), forKey: "shaded")
+        defaults.set(alwaysOnTop, forKey: "alwaysOnTop")
+        for k in WindowKind.allCases {
+            let tl = topLeft(k)
+            defaults.set([Double(tl.x), Double(tl.y)], forKey: "pos.\(k.rawValue)")
+            defaults.set(isVisible(k), forKey: "visible.\(k.rawValue)")
+        }
+    }
+
+    private func restore() {
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        if defaults.object(forKey: "scale") != nil {
+            scale = CGFloat(defaults.double(forKey: "scale"))
+        } else {
+            // 처음 실행: 기본 배율로 하되, 세 창을 세로로 쌓아 화면을 넘으면 줄임
+            scale = max(1, min(Self.defaultScale, (screen.height - 60) / (116 + 116 + playlistSize.height)))
+        }
+        if let s = defaults.array(forKey: "playlistSize") as? [Double], s.count == 2 {
+            playlistSize = CGSize(width: max(275, s[0]), height: max(116, s[1]))
+        }
+        shaded = Set((defaults.stringArray(forKey: "shaded") ?? []).compactMap(WindowKind.init(rawValue:)))
+        alwaysOnTop = defaults.bool(forKey: "alwaysOnTop")
+
+        let mainW = 275 * scale
+        var y = screen.maxY - 30
+        let x = screen.midX - mainW / 2
+        for k in WindowKind.allCases {
+            let size = pixelSize(k)
+            var tl = NSPoint(x: x, y: y)
+            if let p = defaults.array(forKey: "pos.\(k.rawValue)") as? [Double], p.count == 2 {
+                let saved = NSPoint(x: p[0], y: p[1])
+                // 연결된 모니터가 바뀌어 화면 밖이면 기본 위치로
+                if NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -20, dy: -20).contains(saved) }) { tl = saved }
+            }
+            setFrame(k, topLeft: tl, size: size)
+            y -= size.height
+            windows[k]!.level = alwaysOnTop ? .floating : .normal
+        }
+        windows[.main]!.makeKeyAndOrderFront(nil)
+        for k in [WindowKind.eq, .playlist] {
+            let key = "visible.\(k.rawValue)"
+            if defaults.object(forKey: key) == nil || defaults.bool(forKey: key) { windows[k]!.orderFront(nil) }
+        }
+    }
+
+    // MARK: NSWindowDelegate
+
+    func windowDidBecomeKey(_ notification: Notification) { redrawAll() }
+    func windowDidResignKey(_ notification: Notification) { redrawAll() }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        // 메인 창을 내리면 나머지도 함께 숨김
+        guard (notification.object as? SkinWindow)?.kind == .main else { return }
+        for k in [WindowKind.eq, .playlist] where isVisible(k) {
+            windows[k]?.orderOut(nil)
+            hiddenByMinimize.insert(k)
+        }
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        for k in hiddenByMinimize { windows[k]?.orderFront(nil) }
+        hiddenByMinimize = []
+    }
+
+    private var hiddenByMinimize: Set<WindowKind> = []
+
+    func redrawAll() {
+        for w in windows.values { w.contentView?.needsDisplay = true }
+    }
+
+    func bringAllToFront() {
+        for k in WindowKind.allCases where isVisible(k) { windows[k]?.orderFront(nil) }
+        windows[.main]?.makeKey()
+    }
+}

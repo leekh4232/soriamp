@@ -1,0 +1,436 @@
+import AppKit
+import SoriAmpCore
+
+/// 재생목록 창. 크기를 자유롭게 바꿀 수 있고(최소 275×116), 아래 버튼 메뉴는 창 안에서 위로 펼쳐짐
+final class PlaylistView: BaseView {
+    private let rowH: CGFloat = 11
+    private let fontSize: CGFloat = 7.5
+    private var scrollRow: CGFloat = 0
+    private var anchor: Int?
+    private var dragRow: Int?
+    private var dragMoved = 0
+    private var scrollDrag: CGFloat?
+    private var openMenu: String?
+    private var hoverItem: Int?
+
+    private struct MenuItem {
+        let title: String
+        let action: () -> Void
+    }
+
+    init() { super.init(kind: .playlist) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var playlist: Playlist { controller.playlist }
+    private var w: CGFloat { baseSize.width }
+    private var h: CGFloat { baseSize.height }
+
+    // MARK: 배치
+
+    private var listRect: CGRect { CGRect(x: 12, y: 20, width: w - 32, height: h - 58) }
+    private var scrollTrack: CGRect { CGRect(x: w - 15, y: 20, width: 8, height: h - 58) }
+    private var closeRect: CGRect { CGRect(x: w - 11, y: 4, width: 9, height: 9) }
+    private var shadeRect: CGRect { CGRect(x: w - 21, y: 4, width: 9, height: 9) }
+    override var resizeRect: CGRect? { isShaded ? nil : CGRect(x: w - 20, y: h - 20, width: 20, height: 20) }
+    override var titleHeight: CGFloat { isShaded ? 14 : 20 }
+
+    private var bottomButtons: [(String, CGRect)] {
+        let y = h - 30
+        return [("ADD", CGRect(x: 14, y: y, width: 25, height: 18)), ("REM", CGRect(x: 43, y: y, width: 25, height: 18)),
+                ("SEL", CGRect(x: 72, y: y, width: 25, height: 18)), ("MISC", CGRect(x: 101, y: y, width: 25, height: 18)),
+                ("LIST", CGRect(x: w - 46, y: y, width: 25, height: 18))]
+    }
+
+    private var miniTransport: [(String, Draw.Icon, CGRect)] {
+        let x0 = w - 150 + 6, y = h - 16
+        let icons: [(String, Draw.Icon)] = [("prev", .previous), ("play", .play), ("pause", .pause), ("stop", .stop),
+                                             ("next", .next), ("eject", .eject)]
+        return icons.enumerated().map { i, v in (v.0, v.1, CGRect(x: x0 + CGFloat(i) * 9, y: y, width: 8, height: 8)) }
+    }
+
+    private var visibleRows: Int { max(1, Int(listRect.height / rowH)) }
+    private var maxScroll: CGFloat { CGFloat(max(0, playlist.count - visibleRows)) }
+
+    private func clampScroll() { scrollRow = max(0, min(scrollRow, maxScroll)) }
+
+    // MARK: 메뉴 내용
+
+    private func items(_ menu: String) -> [MenuItem] {
+        let c = controller
+        switch menu {
+        case "ADD":
+            return [MenuItem(title: "라디오 찾기") { RadioPanel.show() },
+                    MenuItem(title: "주소 (유튜브·라디오)") { URLPanel.show() },
+                    MenuItem(title: "폴더") { Menus.openFolder() },
+                    MenuItem(title: "파일") { Menus.openFiles(replace: false) }]
+        case "REM":
+            return [MenuItem(title: "없는 파일 정리") {
+                        let n = c.playlist.removeDead { !$0.isFileURL || FileManager.default.fileExists(atPath: $0.path) }
+                        c.showFlash("\(n)개 정리함")
+                    },
+                    MenuItem(title: "전체 삭제") { c.engine.unload(); c.playlist.removeAll() },
+                    MenuItem(title: "나머지 삭제") { c.playlist.crop() },
+                    MenuItem(title: "선택 삭제") { c.playlist.removeSelected() }]
+        case "SEL":
+            return [MenuItem(title: "선택 반전") { c.playlist.invertSelection() },
+                    MenuItem(title: "선택 해제") { c.playlist.selectNone() },
+                    MenuItem(title: "전체 선택") { c.playlist.selectAll() }]
+        case "MISC":
+            return [MenuItem(title: "파일 정보") {
+                        let t = c.playlist.selectedIndices.first.map { c.playlist.tracks[$0] } ?? c.currentTrack
+                        FileInfoPanel.show(for: t)
+                    },
+                    MenuItem(title: "무작위 섞기") { c.playlist.randomize() },
+                    MenuItem(title: "순서 뒤집기") { c.playlist.reverse() },
+                    MenuItem(title: "경로순 정렬") { c.playlist.sortByPath() },
+                    MenuItem(title: "파일명순 정렬") { c.playlist.sortByFileName() },
+                    MenuItem(title: "제목순 정렬") { c.playlist.sortByTitle() }]
+        case "LIST":
+            return [MenuItem(title: "목록 불러오기") { Menus.loadPlaylist() },
+                    MenuItem(title: "목록 저장") { Menus.savePlaylist() },
+                    MenuItem(title: "새 목록") { c.engine.unload(); c.playlist.removeAll() }]
+        default: return []
+        }
+    }
+
+    private let menuItemH: CGFloat = 13
+    private let menuW: CGFloat = 78
+
+    private func menuRects(_ menu: String) -> [CGRect] {
+        guard let btn = bottomButtons.first(where: { $0.0 == menu })?.1 else { return [] }
+        let list = items(menu)
+        let x = menu == "LIST" ? btn.maxX - menuW : btn.minX
+        let bottom = btn.maxY
+        return list.indices.map { i in
+            CGRect(x: x, y: bottom - CGFloat(list.count - i) * menuItemH, width: menuW, height: menuItemH)
+        }
+    }
+
+    // MARK: 그리기
+
+    override func drawContent() {
+        let t = theme
+        Draw.body(CGRect(origin: .zero, size: baseSize), t)
+        if isShaded {
+            drawShaded(t)
+            return
+        }
+        Draw.titleBar(CGRect(x: 0, y: 0, width: w, height: 20), t, active: isActive, title: "재생목록")
+        Draw.titleButton(shadeRect, .shade, t, pressed: isPressed("shade"))
+        Draw.titleButton(closeRect, .close, t, pressed: isPressed("close"))
+        drawList(t)
+        drawScrollbar(t)
+        drawBottom(t)
+        if let m = openMenu { drawMenu(m, t) }
+    }
+
+    private func drawList(_ t: Theme) {
+        let r = listRect
+        Draw.sunken(r, t, fill: t.listBackground.ns)
+        clampScroll()
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: r.insetBy(dx: 1, dy: 1)).addClip()
+        let first = Int(scrollRow)
+        let last = min(playlist.count, first + visibleRows + 1)
+        let current = playlist.currentIndex
+        let numW = Draw.textWidth("\(playlist.count).", size: fontSize, mono: true) + 2
+        if first < last {
+            for i in first..<last {
+                let y = r.minY + 1 + CGFloat(i - first) * rowH
+                let row = CGRect(x: r.minX + 1, y: y, width: r.width - 2, height: rowH)
+                let track = playlist.tracks[i]
+                if playlist.isSelected(i) { Draw.fill(row, t.listSelected.ns) }
+                let color = (i == current ? t.listCurrent : t.listText).ns
+                let dur = track.source == .radio ? "∞" : track.duration.map { TimeFormat.short($0) } ?? ""
+                let durW = Draw.textWidth(dur, size: fontSize, mono: true) + 3
+                Draw.text("\(i + 1).", in: CGRect(x: row.minX + 1, y: y, width: numW, height: rowH), size: fontSize,
+                          color: color, align: .right, mono: true)
+                var title = track.displayTitle
+                if track.source == .youtube { title = "▶︎ " + title }
+                Draw.text(title, in: CGRect(x: row.minX + numW + 4, y: y, width: row.width - numW - durW - 6, height: rowH),
+                          size: fontSize, color: color, weight: i == current ? .semibold : .regular)
+                Draw.text(dur, in: CGRect(x: row.maxX - durW - 1, y: y, width: durW, height: rowH), size: fontSize,
+                          color: color, align: .right, mono: true)
+            }
+        }
+        if playlist.isEmpty {
+            Draw.text("파일·폴더·유튜브 주소를 여기에 끌어다 놓으세요", in: r, size: 7,
+                      color: t.listText.mixed(with: t.listBackground, 0.5).ns, align: .center)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func drawScrollbar(_ t: Theme) {
+        let tr = scrollTrack
+        Draw.sunken(tr, t, fill: t.body.mixed(with: t.bodyDark, 0.5).ns)
+        let thumbH: CGFloat = 18
+        let f = maxScroll > 0 ? scrollRow / maxScroll : 0
+        Draw.thumb(CGRect(x: tr.minX, y: tr.minY + f * (tr.height - thumbH), width: tr.width, height: thumbH), t,
+                   pressed: scrollDrag != nil)
+    }
+
+    private func drawBottom(_ t: Theme) {
+        for (id, r) in bottomButtons {
+            Draw.button(r, t, pressed: openMenu == id)
+            Draw.text(id, in: r, size: 5.5, color: t.buttonText.ns, weight: .bold, align: .center)
+        }
+        // 오른쪽 정보: 선택 시간/전체 시간, 작은 재생 버튼, 현재 시간
+        let info = CGRect(x: w - 150 + 5, y: h - 33, width: 92, height: 13)
+        Draw.sunken(info, t, fill: t.display.ns)
+        let sel = playlist.selectedDuration
+        let total = playlist.totalDuration
+        let text = "\(TimeFormat.long(sel))/\(TimeFormat.long(total))"
+        Draw.text(text, in: info.insetBy(dx: 2, dy: 0), size: 6.5, color: t.displayText.ns, align: .center, mono: true)
+        for (id, icon, r) in miniTransport {
+            Draw.icon(icon, in: r.insetBy(dx: 1.3, dy: 1.3), (isPressed(id) ? t.accent : t.buttonText).ns)
+        }
+        let timeRect = CGRect(x: w - 150 + 62, y: h - 17, width: 35, height: 10)
+        Draw.sunken(timeRect, t, fill: t.display.ns)
+        if controller.engine.hasSource {
+            Draw.text(TimeFormat.clock(controller.currentTime), in: timeRect, size: 6.5, color: t.displayText.ns,
+                      align: .center, mono: true)
+        }
+        if let r = resizeRect { Draw.grip(r.insetBy(dx: 4, dy: 4).offsetBy(dx: 3, dy: 3), t) }
+    }
+
+    private func drawMenu(_ m: String, _ t: Theme) {
+        let list = items(m)
+        let rects = menuRects(m)
+        guard let first = rects.first, let last = rects.last else { return }
+        let frame = CGRect(x: first.minX, y: first.minY, width: first.width, height: last.maxY - first.minY)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.5)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.set()
+        Draw.fill(frame, t.button.ns)
+        NSGraphicsContext.restoreGraphicsState()
+        for (i, r) in rects.enumerated() {
+            Draw.button(r, t, pressed: hoverItem == i, highlighted: hoverItem == i)
+            Draw.text(list[i].title, in: r.insetBy(dx: 4, dy: 0), size: 6.5, color: t.buttonText.ns, weight: .medium)
+        }
+    }
+
+    private func drawShaded(_ t: Theme) {
+        let base = isActive ? t.titleActive : t.titleInactive
+        NSGradient(starting: base.mixed(with: t.bodyLight, 0.25).ns, ending: base.mixed(with: t.bodyDark, 0.2).ns)?
+            .draw(in: CGRect(x: 0, y: 0, width: w, height: 14), angle: 90)
+        let text = controller.marqueeText
+        let time = controller.engine.hasSource ? TimeFormat.clock(controller.currentTime) : ""
+        Draw.text(text, in: CGRect(x: 6, y: 2, width: w - 70, height: 10), size: 7, color: t.titleText.ns, weight: .medium)
+        Draw.text(time, in: CGRect(x: w - 62, y: 2, width: 36, height: 10), size: 7, color: t.titleText.ns, align: .right,
+                  mono: true)
+        Draw.titleButton(CGRect(x: w - 21, y: 3, width: 9, height: 9), .shade, t, pressed: isPressed("shade"))
+        Draw.titleButton(CGRect(x: w - 11, y: 3, width: 9, height: 9), .close, t, pressed: isPressed("close"))
+    }
+
+    // MARK: 마우스
+
+    private func row(at p: CGPoint) -> Int? {
+        let r = listRect
+        guard r.contains(p) else { return nil }
+        let i = Int(scrollRow) + Int((p.y - r.minY - 1) / rowH)
+        return playlist.tracks.indices.contains(i) ? i : nil
+    }
+
+    private var titleButtons: [(String, CGRect)] {
+        isShaded ? [("shade", CGRect(x: w - 21, y: 3, width: 9, height: 9)), ("close", CGRect(x: w - 11, y: 3, width: 9, height: 9))]
+            : [("shade", shadeRect), ("close", closeRect)]
+    }
+
+    override func controlDown(_ p: CGPoint, _ e: NSEvent) -> Bool {
+        window?.makeFirstResponder(self)
+        if let m = openMenu {
+            // 메뉴가 열려 있으면 항목을 실행하거나 닫음
+            if let i = menuRects(m).firstIndex(where: { $0.contains(p) }) {
+                let action = items(m)[i].action
+                openMenu = nil
+                action()
+                controller.changed()
+            } else {
+                openMenu = nil
+            }
+            needsDisplay = true
+            return true
+        }
+        if let (id, _) = titleButtons.first(where: { $0.1.contains(p) }) {
+            pressedID = id
+            pressedInside = true
+            needsDisplay = true
+            return true
+        }
+        guard !isShaded else { return false }
+        if let (id, _) = bottomButtons.first(where: { $0.1.contains(p) }) {
+            openMenu = id
+            hoverItem = nil
+            needsDisplay = true
+            return true
+        }
+        if let (id, _, _) = miniTransport.first(where: { $0.2.contains(p) }) {
+            pressedID = id
+            pressedInside = true
+            needsDisplay = true
+            return true
+        }
+        if scrollTrack.contains(p) {
+            scrollDrag = p.y
+            scrollTo(p)
+            return true
+        }
+        guard listRect.contains(p) else { return false }
+        guard let i = row(at: p) else {
+            playlist.selectNone()
+            controller.changed()
+            return true
+        }
+        let id = playlist.tracks[i].id
+        if e.clickCount == 2 {
+            controller.playIndex(i)
+            return true
+        }
+        if e.modifierFlags.contains(.shift), let a = anchor {
+            playlist.selection = Set((min(a, i)...max(a, i)).map { playlist.tracks[$0].id })
+        } else if e.modifierFlags.contains(.command) {
+            if playlist.selection.contains(id) { playlist.selection.remove(id) } else { playlist.selection.insert(id) }
+            anchor = i
+        } else {
+            if !playlist.selection.contains(id) { playlist.selection = [id] }
+            anchor = i
+            dragRow = i
+            dragMoved = 0
+        }
+        controller.changed()
+        return true
+    }
+
+    override func controlDragged(_ p: CGPoint, _ e: NSEvent) {
+        if scrollDrag != nil {
+            scrollTo(p)
+            return
+        }
+        if let start = dragRow {
+            // 선택한 곡들을 끌어서 순서 바꾸기
+            let target = Int(scrollRow) + Int(floor((p.y - listRect.minY - 1) / rowH))
+            let want = target - start - dragMoved
+            if want != 0 {
+                dragMoved += playlist.moveSelected(by: want)
+                controller.changed()
+            }
+            if p.y < listRect.minY { scrollRow -= 0.5 } else if p.y > listRect.maxY { scrollRow += 0.5 }
+            return
+        }
+        if let id = pressedID {
+            let r = (titleButtons + miniTransport.map { ($0.0, $0.2) }).first { $0.0 == id }?.1
+            pressedInside = r?.contains(p) ?? false
+            needsDisplay = true
+        }
+    }
+
+    override func controlUp(_ p: CGPoint, _ e: NSEvent) {
+        defer {
+            pressedID = nil
+            dragRow = nil
+            scrollDrag = nil
+            needsDisplay = true
+        }
+        guard let id = pressedID, pressedInside else { return }
+        let r = (titleButtons + miniTransport.map { ($0.0, $0.2) }).first { $0.0 == id }?.1
+        guard r?.contains(p) == true else { return }
+        switch id {
+        case "shade": WindowManager.shared.toggleShade(.playlist)
+        case "close": WindowManager.shared.setVisible(.playlist, false)
+        case "prev": controller.previous()
+        case "play": controller.play()
+        case "pause": controller.pause()
+        case "stop": controller.stop()
+        case "next": controller.next()
+        case "eject": Menus.openFiles(replace: true)
+        default: break
+        }
+    }
+
+    override func mouseMoved(with e: NSEvent) {
+        guard let m = openMenu else { return }
+        let p = basePoint(e)
+        let i = menuRects(m).firstIndex { $0.contains(p) }
+        if i != hoverItem {
+            hoverItem = i
+            needsDisplay = true
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    private func scrollTo(_ p: CGPoint) {
+        let tr = scrollTrack
+        let f = (p.y - tr.minY - 9) / max(1, tr.height - 18)
+        scrollRow = (max(0, min(1, f)) * maxScroll).rounded()
+        needsDisplay = true
+    }
+
+    override func scrollWheel(with e: NSEvent) {
+        guard listRect.contains(basePoint(e)) else {
+            super.scrollWheel(with: e)
+            return
+        }
+        let d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / (rowH * scale) : e.scrollingDeltaY * 3
+        scrollRow -= d
+        clampScroll()
+        needsDisplay = true
+    }
+
+    override func dropped(_ urls: [URL], at p: CGPoint) {
+        let idx = row(at: p) ?? (listRect.contains(p) ? playlist.count : nil)
+        if let idx, urls.allSatisfy({ !YouTube.isYouTubeURL($0) }) {
+            controller.add(urls, replace: false, at: idx)
+        } else {
+            controller.add(urls, replace: false)
+        }
+    }
+
+    // MARK: 키보드
+
+    override func handleKey(_ e: NSEvent) -> Bool {
+        let cmd = e.modifierFlags.contains(.command)
+        switch e.keyCode {
+        case 51, 117:  // delete, forward delete
+            playlist.removeSelected()
+        case 36, 76:  // return, enter
+            if let i = playlist.selectedIndices.first { controller.playIndex(i) }
+        case 125, 126:  // 아래, 위
+            let dir = e.keyCode == 125 ? 1 : -1
+            if e.modifierFlags.contains(.option) {
+                playlist.moveSelected(by: dir)
+            } else {
+                let cur = playlist.selectedIndices.last ?? playlist.currentIndex ?? -1
+                let n = max(0, min(playlist.count - 1, cur + dir))
+                guard playlist.tracks.indices.contains(n) else { return true }
+                playlist.selection = [playlist.tracks[n].id]
+                anchor = n
+                if CGFloat(n) < scrollRow { scrollRow = CGFloat(n) }
+                if CGFloat(n) >= scrollRow + CGFloat(visibleRows) { scrollRow = CGFloat(n - visibleRows + 1) }
+            }
+        case 0 where cmd:  // ⌘A
+            playlist.selectAll()
+        default:
+            return false
+        }
+        controller.changed()
+        return true
+    }
+
+    /// 현재 곡이 보이게 스크롤
+    func revealCurrent() {
+        guard let i = playlist.currentIndex else { return }
+        if CGFloat(i) < scrollRow || CGFloat(i) >= scrollRow + CGFloat(visibleRows) {
+            scrollRow = CGFloat(i) - CGFloat(visibleRows / 2)
+            clampScroll()
+        }
+    }
+}

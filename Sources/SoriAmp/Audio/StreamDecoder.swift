@@ -1,0 +1,139 @@
+import AVFoundation
+import Foundation
+
+/// ffmpeg로 인터넷 주소(라디오, 유튜브 오디오)를 풀어 32비트 부동소수점 PCM 버퍼로 넘김
+/// 샘플레이트는 원본 그대로 두고(-ar을 쓰지 않음) 채널만 스테레오로 맞춤
+final class StreamDecoder {
+    let format: AVAudioFormat
+    private let url: URL
+    private let startAt: Double
+    private var process: Process?
+    private let lock = NSLock()
+    private var _stopped = false
+    private var _queuedFrames = 0
+
+    /// 백그라운드 스레드에서 불림
+    var onBuffer: ((AVAudioPCMBuffer) -> Void)?
+    /// 스트림이 끝나거나 끊김. 백그라운드 스레드에서 불림
+    var onEnd: ((_ error: String?) -> Void)?
+    /// 라디오 방송국이 보내는 현재 곡 제목
+    var onTitle: ((String) -> Void)?
+
+    /// 미리 풀어 둘 최대 길이(초). 이보다 많이 쌓이면 읽기를 멈춰 ffmpeg가 기다리게 함
+    private let maxAhead: Double = 6
+
+    init(url: URL, sampleRate: Double, startAt: Double = 0) {
+        self.url = url
+        self.startAt = startAt
+        format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+    }
+
+    private var stopped: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _stopped
+    }
+
+    func bufferPlayed(frames: Int) {
+        lock.lock()
+        _queuedFrames -= frames
+        lock.unlock()
+    }
+
+    private var queuedSeconds: Double {
+        lock.lock(); defer { lock.unlock() }
+        return Double(_queuedFrames) / format.sampleRate
+    }
+
+    func start() throws {
+        guard let ffmpeg = Tools.path("ffmpeg") else {
+            throw NSError(domain: "SoriAmp", code: 1, userInfo: [NSLocalizedDescriptionKey: "ffmpeg를 찾을 수 없음"])
+        }
+        var args = ["-nostdin", "-hide_banner", "-nostats", "-loglevel", "info"]
+        if startAt > 0 { args += ["-ss", String(format: "%.3f", startAt)] }
+        if !url.isFileURL {
+            args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        }
+        args += ["-i", url.isFileURL ? url.path : url.absoluteString, "-vn", "-ac", "2", "-f", "f32le", "-"]
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: ffmpeg)
+        p.arguments = args
+        let out = Pipe()
+        let err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        p.standardInput = FileHandle.nullDevice
+        try p.run()
+        process = p
+
+        var lastError = ""
+        err.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            for line in String(decoding: d, as: UTF8.self).components(separatedBy: .newlines) {
+                if let r = line.range(of: "StreamTitle") {
+                    let rest = line[r.upperBound...]
+                    if let colon = rest.firstIndex(of: ":") {
+                        let title = rest[rest.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                        if !title.isEmpty { self?.onTitle?(title) }
+                    }
+                } else if line.localizedCaseInsensitiveContains("error") {
+                    lastError = line
+                }
+            }
+        }
+
+        let thread = Thread { [weak self] in
+            self?.readLoop(out.fileHandleForReading)
+            let msg = lastError.isEmpty ? nil : lastError
+            if let self, !self.stopped { self.onEnd?(msg) }
+        }
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
+    func stop() {
+        lock.lock()
+        _stopped = true
+        lock.unlock()
+        process?.terminate()
+        process = nil
+    }
+
+    private func readLoop(_ fh: FileHandle) {
+        let bytesPerFrame = 8  // 스테레오 Float32
+        let chunkFrames = 4096
+        var pending = Data()
+        while !stopped {
+            while queuedSeconds > maxAhead && !stopped { usleep(40_000) }
+            let d = fh.availableData
+            if d.isEmpty { break }
+            pending.append(d)
+            let whole = pending.count / (chunkFrames * bytesPerFrame) * chunkFrames
+            if whole > 0 {
+                emit(pending.prefix(whole * bytesPerFrame), frames: whole)
+                pending = pending.subdata(in: (whole * bytesPerFrame)..<pending.count)
+            }
+        }
+        let rest = pending.count / bytesPerFrame
+        if rest > 0 && !stopped { emit(pending.prefix(rest * bytesPerFrame), frames: rest) }
+    }
+
+    private func emit(_ data: Data, frames: Int) {
+        guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let ch = buf.floatChannelData else { return }
+        buf.frameLength = AVAudioFrameCount(frames)
+        data.withUnsafeBytes { raw in
+            let f = raw.bindMemory(to: Float.self)
+            let l = ch[0], r = ch[1]
+            for i in 0..<frames {
+                l[i] = f[2 * i]
+                r[i] = f[2 * i + 1]
+            }
+        }
+        lock.lock()
+        _queuedFrames += frames
+        lock.unlock()
+        onBuffer?(buf)
+    }
+}

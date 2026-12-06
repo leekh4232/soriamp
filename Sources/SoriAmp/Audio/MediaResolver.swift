@@ -1,0 +1,197 @@
+import AVFoundation
+import SoriAmpCore
+
+/// 재생 전에 필요한 정보(실제 오디오 주소, 샘플레이트, 길이)를 구함. 모두 백그라운드에서 부름
+enum MediaResolver {
+    struct StreamInfo {
+        var url: URL
+        var sampleRate: Double
+        var channels: Int
+        var bitrateKbps: Int
+        var duration: Double?
+        var title: String?
+        var artist: String?
+    }
+
+    enum Failure: Error, LocalizedError {
+        case missingTool(String)
+        case failed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingTool(let t): return "\(t)가 필요함. 터미널에서 brew install \(t) 실행"
+            case .failed(let m): return m
+            }
+        }
+    }
+
+    /// 유튜브 오디오 주소는 몇 시간 뒤 만료되므로 잠깐만 기억함
+    private static var youtubeCache: [String: (info: StreamInfo, time: Date)] = [:]
+    private static let cacheLock = NSLock()
+
+    /// 유튜브 영상의 최고 음질 오디오 스트림
+    static func youtube(_ page: URL) throws -> StreamInfo {
+        let key = page.absoluteString
+        cacheLock.lock()
+        if let c = youtubeCache[key], Date().timeIntervalSince(c.time) < 3600 {
+            cacheLock.unlock()
+            return c.info
+        }
+        cacheLock.unlock()
+        guard let ytdlp = Tools.path("yt-dlp") else { throw Failure.missingTool("yt-dlp") }
+        // bestaudio: 영상 없이 가장 좋은 오디오(대개 Opus 약 160kbps, 48kHz)
+        let r = Tools.run(ytdlp, ["-J", "--no-playlist", "--no-warnings", "-f", "bestaudio/best", key], timeout: 60)
+        guard r.status == 0, let json = try? JSONSerialization.jsonObject(with: r.stdout) as? [String: Any],
+              let urlString = json["url"] as? String, let url = URL(string: urlString) else {
+            let msg = r.stderr.components(separatedBy: .newlines).first { $0.contains("ERROR") } ?? "유튜브 주소를 열 수 없음"
+            throw Failure.failed(msg)
+        }
+        let info = StreamInfo(url: url,
+                              sampleRate: (json["asr"] as? Double) ?? 48000,
+                              channels: (json["audio_channels"] as? Int) ?? 2,
+                              bitrateKbps: Int((json["abr"] as? Double) ?? 0),
+                              duration: json["duration"] as? Double,
+                              title: json["track"] as? String ?? json["title"] as? String,
+                              artist: json["artist"] as? String ?? json["uploader"] as? String ?? json["channel"] as? String)
+        cacheLock.lock()
+        youtubeCache[key] = (info, Date())
+        cacheLock.unlock()
+        return info
+    }
+
+    /// 유튜브 재생목록이나 영상 주소를 재생목록 항목으로 바꿈
+    static func youtubeEntries(_ page: URL) throws -> [Track] {
+        guard let ytdlp = Tools.path("yt-dlp") else { throw Failure.missingTool("yt-dlp") }
+        if YouTube.isPlaylistURL(page) {
+            let r = Tools.run(ytdlp, ["--flat-playlist", "-J", "--no-warnings", page.absoluteString], timeout: 120)
+            let entries = YouTube.parseFlatPlaylist(r.stdout).entries
+            guard r.status == 0, !entries.isEmpty else { throw Failure.failed("재생목록을 읽을 수 없음") }
+            return entries
+        }
+        let info = try youtube(page)
+        return [Track(url: page, title: info.title, artist: info.artist, duration: info.duration)]
+    }
+
+    /// AVAudioFile이 열지 못하는 로컬 파일(ogg, opus 등)의 형식
+    static func localFile(_ url: URL) throws -> StreamInfo {
+        guard let ffprobe = Tools.path("ffprobe") else { throw Failure.missingTool("ffmpeg") }
+        let r = Tools.run(ffprobe, ["-v", "error", "-select_streams", "a:0",
+                                    "-show_entries", "stream=sample_rate,channels:format=duration,bit_rate",
+                                    "-of", "json", url.path], timeout: 20)
+        guard r.status == 0, let json = try? JSONSerialization.jsonObject(with: r.stdout) as? [String: Any],
+              let stream = (json["streams"] as? [[String: Any]])?.first,
+              let rate = Double(stream["sample_rate"] as? String ?? "") else {
+            throw Failure.failed("파일 형식을 읽을 수 없음")
+        }
+        let format = json["format"] as? [String: Any]
+        return StreamInfo(url: url, sampleRate: rate, channels: stream["channels"] as? Int ?? 2,
+                          bitrateKbps: (Int(format?["bit_rate"] as? String ?? "") ?? 0) / 1000,
+                          duration: Double(format?["duration"] as? String ?? ""), title: nil, artist: nil)
+    }
+
+    /// 인터넷 라디오: 주소가 .pls/.m3u면 안의 첫 방송 주소로 바꾸고 ffprobe로 형식을 확인
+    static func radio(_ address: URL) throws -> StreamInfo {
+        var url = address
+        let ext = url.pathExtension.lowercased()
+        if PlaylistFile.extensions.contains(ext) {
+            let data = try Data(contentsOf: url)
+            let list = PlaylistFile.parse(TextDecoding.decodeFile(data), base: url.deletingLastPathComponent(),
+                                          format: PlaylistFormat(url: url))
+            guard let first = list.first else { throw Failure.failed("방송 목록이 비어 있음") }
+            url = first.url
+        }
+        guard let ffprobe = Tools.path("ffprobe") else { throw Failure.missingTool("ffmpeg") }
+        let r = Tools.run(ffprobe, ["-v", "error", "-select_streams", "a:0",
+                                    "-show_entries", "stream=sample_rate,channels,bit_rate:format_tags=icy-name,icy-br",
+                                    "-of", "json", url.absoluteString], timeout: 20)
+        guard r.status == 0, let json = try? JSONSerialization.jsonObject(with: r.stdout) as? [String: Any],
+              let stream = (json["streams"] as? [[String: Any]])?.first,
+              let rate = Double(stream["sample_rate"] as? String ?? "") else {
+            throw Failure.failed("방송에 연결할 수 없음")
+        }
+        let tags = (json["format"] as? [String: Any])?["tags"] as? [String: Any]
+        let br = Int(stream["bit_rate"] as? String ?? "").map { $0 / 1000 } ?? Int(tags?["icy-br"] as? String ?? "") ?? 0
+        return StreamInfo(url: url, sampleRate: rate, channels: stream["channels"] as? Int ?? 2,
+                          bitrateKbps: br, duration: nil, title: tags?["icy-name"] as? String, artist: nil)
+    }
+}
+
+/// 로컬 파일의 제목·가수·길이
+enum MetadataLoader {
+    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "alac", "flac", "wav", "wave", "aif", "aiff",
+                                               "aifc", "caf", "mp2", "ogg", "opus", "wma", "ape", "wv"]
+    /// AVAudioFile이 직접 못 여는 형식은 ffmpeg로 풀어 재생함
+    static let ffmpegOnly: Set<String> = ["ogg", "opus", "wma", "ape", "wv"]
+
+    static func load(_ track: Track) -> Track {
+        guard track.url.isFileURL else { return track }
+        var t = track
+        let ext = t.url.pathExtension.lowercased()
+        if ext == "mp3", let tag = ID3.read(url: t.url) {
+            if !tag.title.isEmpty { t.title = tag.title }
+            if !tag.artist.isEmpty { t.artist = tag.artist }
+            if !tag.album.isEmpty { t.album = tag.album }
+        } else {
+            for (key, v) in commonMetadata(t.url) {
+                switch key {
+                case .commonKeyTitle: t.title = v
+                case .commonKeyArtist: t.artist = v
+                case .commonKeyAlbumName: t.album = v
+                default: break
+                }
+            }
+        }
+        if let f = try? AVAudioFile(forReading: t.url) {
+            t.duration = Double(f.length) / f.processingFormat.sampleRate
+        } else if let ffprobe = Tools.path("ffprobe") {
+            let r = Tools.run(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", t.url.path],
+                              timeout: 10)
+            t.duration = Double(String(decoding: r.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return t
+    }
+
+    /// m4a·flac 등의 공통 태그. 백그라운드 스레드에서 비동기 API를 기다림
+    private static func commonMetadata(_ url: URL) -> [(AVMetadataKey, String)] {
+        let sem = DispatchSemaphore(value: 0)
+        var result: [(AVMetadataKey, String)] = []
+        Task.detached {
+            let asset = AVURLAsset(url: url)
+            if let items = try? await asset.load(.commonMetadata) {
+                for item in items {
+                    guard let key = item.commonKey, let v = try? await item.load(.stringValue), !v.isEmpty else { continue }
+                    result.append((key, v))
+                }
+            }
+            sem.signal()
+        }
+        sem.wait()
+        return result
+    }
+
+    /// 폴더는 안쪽까지 훑어 오디오 파일만 이름순으로 모음
+    static func expand(_ urls: [URL]) -> [Track] {
+        var result: [Track] = []
+        let fm = FileManager.default
+        for url in urls {
+            if !url.isFileURL {
+                result.append(Track(url: url))
+                continue
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                let items = (fm.enumerator(at: url, includingPropertiesForKeys: nil,
+                                           options: [.skipsHiddenFiles])?.allObjects as? [URL]) ?? []
+                let files = items.filter { audioExtensions.contains($0.pathExtension.lowercased()) }
+                    .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+                result += files.map { Track(url: $0) }
+            } else if PlaylistFile.extensions.contains(url.pathExtension.lowercased()) {
+                result += (try? PlaylistFile.read(url)) ?? []
+            } else if audioExtensions.contains(url.pathExtension.lowercased()) {
+                result.append(Track(url: url))
+            }
+        }
+        return result
+    }
+}
