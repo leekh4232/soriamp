@@ -7,14 +7,23 @@ public struct Track: Codable, Equatable, Identifiable {
     public var artist: String?
     public var album: String?
     public var duration: Double?
+    /// 폴더로 넣은 곡이 든 폴더 경로. 재생목록에서 앨범으로 묶음
+    public var group: String?
 
-    public init(url: URL, title: String? = nil, artist: String? = nil, album: String? = nil, duration: Double? = nil) {
+    public init(url: URL, title: String? = nil, artist: String? = nil, album: String? = nil, duration: Double? = nil,
+                group: String? = nil) {
         self.id = UUID()
         self.url = url
         self.title = title
         self.artist = artist
         self.album = album
         self.duration = duration
+        self.group = group
+    }
+
+    /// 앨범 줄에 보일 이름(폴더 이름)
+    public var groupName: String? {
+        group.map { ($0 as NSString).lastPathComponent }
     }
 
     public enum Source: Equatable {
@@ -163,6 +172,55 @@ public final class Playlist {
         tracks.reduce(0) { $0 + (selection.contains($1.id) ? ($1.duration ?? 0) : 0) }
     }
 
+    // MARK: 앨범
+
+    /// 같은 앨범(group)이 붙어 있는 구간. 앨범 없이 넣은 곡들이 붙어 있으면 그것도 한 구간으로 봄
+    public var albums: [Range<Int>] {
+        var result: [Range<Int>] = []
+        var start = 0
+        for i in tracks.indices where i > 0 && tracks[i].group != tracks[i - 1].group {
+            result.append(start..<i)
+            start = i
+        }
+        if !tracks.isEmpty { result.append(start..<tracks.count) }
+        return result
+    }
+
+    public func albumIndex(containing i: Int) -> Int? { albums.firstIndex { $0.contains(i) } }
+
+    /// 다음 앨범의 첫 곡. 셔플이면 그 앨범 안에서 섞인 순서의 첫 곡
+    public func nextAlbumIndex(shuffle: Bool, repeat repeatOn: Bool) -> Int? {
+        let list = albums
+        guard !list.isEmpty else { return nil }
+        let cur = currentIndex.flatMap(albumIndex(containing:)) ?? -1
+        var n = cur + 1
+        if n >= list.count {
+            guard repeatOn || cur == -1 else { return nil }
+            n = 0
+        }
+        return firstOfAlbum(list[n], shuffle: shuffle)
+    }
+
+    /// 이전 앨범의 첫 곡
+    public func previousAlbumIndex(shuffle: Bool, repeat repeatOn: Bool) -> Int? {
+        let list = albums
+        guard !list.isEmpty else { return nil }
+        let cur = currentIndex.flatMap(albumIndex(containing:)) ?? 0
+        var n = cur - 1
+        if n < 0 {
+            guard repeatOn else { return nil }
+            n = list.count - 1
+        }
+        return firstOfAlbum(list[n], shuffle: shuffle)
+    }
+
+    private func firstOfAlbum(_ r: Range<Int>, shuffle: Bool) -> Int {
+        guard shuffle else { return r.lowerBound }
+        ensureShuffleOrder()
+        let ids = Set(tracks[r].map(\.id))
+        return shuffleOrder.first(where: ids.contains).flatMap(index(of:)) ?? r.lowerBound
+    }
+
     // MARK: 다음·이전 곡
 
     public func nextIndex(shuffle: Bool, repeat repeatOn: Bool) -> Int? {
@@ -193,25 +251,34 @@ public final class Playlist {
         return repeatOn ? tracks.count - 1 : nil
     }
 
-    /// 셔플을 새로 켤 때 부름. 현재 곡을 맨 앞에 두고 나머지를 섞음
+    /// 셔플을 새로 켤 때 부름. 현재 곡을 그 앨범의 맨 앞에 두고 나머지를 섞음
     public func resetShuffle() {
         shuffleOrder = []
         ensureShuffleOrder()
     }
 
+    /// 셔플 순서: 앨범은 목록 순서대로 두고 앨범 안의 곡만 섞음
+    /// 그래서 한 앨범을 다 듣고 나서 다음 앨범으로 넘어감. 앨범이 하나뿐이면 목록 전체를 섞는 것과 같음
+    /// 목록이 바뀌거나(추가·삭제·정렬) 앨범 구성이 달라지면 다시 만듦
+    private var shuffleSignature: [UUID] = []
+
     private func ensureShuffleOrder() {
-        if shuffleOrder.count == tracks.count, Set(shuffleOrder) == Set(tracks.map(\.id)) { return }
-        var ids = tracks.map(\.id).shuffled()
-        if let c = currentID, let p = ids.firstIndex(of: c) {
-            ids.remove(at: p)
-            ids.insert(c, at: 0)
+        let ids = tracks.map(\.id)
+        if shuffleOrder.count == tracks.count, shuffleSignature == ids { return }
+        shuffleSignature = ids
+        shuffleOrder = albums.flatMap { r -> [UUID] in
+            var part = tracks[r].map(\.id).shuffled()
+            if let c = currentID, let p = part.firstIndex(of: c) {
+                part.remove(at: p)
+                part.insert(c, at: 0)
+            }
+            return part
         }
-        shuffleOrder = ids
     }
 
     private func regenerateShuffle(avoidingFirst id: UUID?) {
-        var ids = tracks.map(\.id).shuffled()
-        if ids.count > 1, let id, ids[0] == id { ids.swapAt(0, 1) }
-        shuffleOrder = ids
+        shuffleSignature = tracks.map(\.id)
+        shuffleOrder = albums.flatMap { r -> [UUID] in tracks[r].map(\.id).shuffled() }
+        if shuffleOrder.count > 1, let id, shuffleOrder[0] == id, albums.first?.count ?? 0 > 1 { shuffleOrder.swapAt(0, 1) }
     }
 }

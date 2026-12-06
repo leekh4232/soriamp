@@ -237,6 +237,19 @@ final class PlayerController {
         playIndex(i)
     }
 
+    /// 다음 앨범의 첫 곡으로. 앨범은 폴더로 넣은 곡들이 붙어 있는 묶음
+    func nextAlbum() {
+        guard let i = playlist.nextAlbumIndex(shuffle: shuffle, repeat: true) else { return }
+        playIndex(i)
+        if let n = playlist.currentTrack?.groupName { showFlash("앨범: \(n)", seconds: 2) }
+    }
+
+    func previousAlbum() {
+        guard let i = playlist.previousAlbumIndex(shuffle: shuffle, repeat: true) else { return }
+        playIndex(i)
+        if let n = playlist.currentTrack?.groupName { showFlash("앨범: \(n)", seconds: 2) }
+    }
+
     private func trackFinished() {
         if sleepAfterTrack {
             cancelSleep()

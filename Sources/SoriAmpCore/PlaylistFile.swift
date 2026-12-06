@@ -35,6 +35,8 @@ public enum PlaylistFile {
         case .m3u:
             var lines = ["#EXTM3U"]
             for t in tracks {
+                // 앨범(폴더) 묶음. 곡마다 적어서 앨범 없는 곡과 섞여도 헷갈리지 않게 함
+                if let g = t.group { lines.append("#EXTGRP:\(g)") }
                 lines.append("#EXTINF:\(Int((t.duration ?? -1).rounded())),\(t.displayTitle)")
                 lines.append(t.url.isFileURL ? t.url.path : t.url.absoluteString)
             }
@@ -69,6 +71,7 @@ public enum PlaylistFile {
         var result: [Track] = []
         var pendingTitle: String?
         var pendingDuration: Double?
+        var pendingGroup: String?
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { continue }
@@ -81,12 +84,18 @@ public enum PlaylistFile {
                 }
                 continue
             }
+            if line.hasPrefix("#EXTGRP:") {
+                let g = line.dropFirst("#EXTGRP:".count).trimmingCharacters(in: .whitespaces)
+                pendingGroup = g.isEmpty ? nil : g
+                continue
+            }
             if line.hasPrefix("#") { continue }
             if let url = resolve(line, base: base) {
-                result.append(Track(url: url, title: pendingTitle, duration: pendingDuration))
+                result.append(Track(url: url, title: pendingTitle, duration: pendingDuration, group: pendingGroup))
             }
             pendingTitle = nil
             pendingDuration = nil
+            pendingGroup = nil
         }
         return result
     }

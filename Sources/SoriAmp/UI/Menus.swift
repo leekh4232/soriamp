@@ -70,6 +70,8 @@ enum Menus {
          ActionItem("일시정지") { c.pause() },
          ActionItem("정지") { c.stop() },
          ActionItem("다음 곡") { c.next() },
+         ActionItem("이전 앨범  (⇧Z)") { c.previousAlbum() },
+         ActionItem("다음 앨범  (⇧B)") { c.nextAlbum() },
          .separator(),
          ActionItem("5초 뒤로") { c.seek(by: -5) },
          ActionItem("5초 앞으로") { c.seek(by: 5) },
@@ -416,6 +418,14 @@ enum KeyCommands {
         let c = PlayerController.shared
         let mods = e.modifierFlags.intersection([.command, .control, .option])
         guard mods.isEmpty else { return false }
+        // ⇧Z·⇧B: 이전·다음 앨범
+        if e.modifierFlags.contains(.shift) {
+            switch e.charactersIgnoringModifiers?.lowercased() {
+            case "z": c.previousAlbum(); return true
+            case "b": c.nextAlbum(); return true
+            default: break
+            }
+        }
         switch e.keyCode {
         case 123: c.seek(by: -5); return true      // ←
         case 124: c.seek(by: 5); return true       // →

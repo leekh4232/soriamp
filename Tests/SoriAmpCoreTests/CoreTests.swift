@@ -301,3 +301,56 @@ private func tracks(_ n: Int) -> [Track] {
                 == "a=1%262&b=%EA%B0%80%20%EB%82%98")
     }
 }
+
+@Suite struct AlbumTests {
+    /// 앨범 A 3곡, 앨범 없는 곡 1, 앨범 B 2곡
+    private func list() -> Playlist {
+        let a = (0..<3).map { Track(url: URL(fileURLWithPath: "/m/A/\($0).mp3"), group: "/m/A") }
+        let loose = [Track(url: URL(fileURLWithPath: "/m/x.mp3"))]
+        let b = (0..<2).map { Track(url: URL(fileURLWithPath: "/m/B/\($0).mp3"), group: "/m/B") }
+        return Playlist(tracks: a + loose + b)
+    }
+
+    @Test func 붙어있는_같은앨범이_한구간() {
+        #expect(list().albums == [0..<3, 3..<4, 4..<6])
+        #expect(list().tracks[0].groupName == "A")
+    }
+
+    @Test func 셔플은_앨범안에서만_섞고_앨범순서대로() {
+        for _ in 0..<20 {
+            let p = list()
+            p.currentIndex = 0
+            var order = [0]
+            while let n = p.nextIndex(shuffle: true, repeat: false) {
+                order.append(n)
+                p.currentIndex = n
+            }
+            #expect(order.count == 6)
+            #expect(Set(order[0..<3]) == [0, 1, 2])
+            #expect(order[3] == 3)
+            #expect(Set(order[4..<6]) == [4, 5])
+        }
+    }
+
+    @Test func 다음_이전_앨범() {
+        let p = list()
+        p.currentIndex = 1
+        #expect(p.nextAlbumIndex(shuffle: false, repeat: false) == 3)
+        p.currentIndex = 5
+        #expect(p.nextAlbumIndex(shuffle: false, repeat: false) == nil)
+        #expect(p.nextAlbumIndex(shuffle: false, repeat: true) == 0)
+        #expect(p.previousAlbumIndex(shuffle: false, repeat: false) == 3)
+        p.currentIndex = 0
+        #expect(p.previousAlbumIndex(shuffle: false, repeat: true) == 4)
+        let s = p.nextAlbumIndex(shuffle: true, repeat: false)
+        #expect(s == 3)
+        p.currentIndex = 3
+        #expect([4, 5].contains(p.nextAlbumIndex(shuffle: true, repeat: false) ?? -1))
+    }
+
+    @Test func m3u에_앨범이_저장됨() {
+        let text = PlaylistFile.serialize(list().tracks, format: .m3u)
+        let back = PlaylistFile.parse(text, base: URL(fileURLWithPath: "/"), format: .m3u)
+        #expect(back.map(\.group) == ["/m/A", "/m/A", "/m/A", nil, "/m/B", "/m/B"])
+    }
+}

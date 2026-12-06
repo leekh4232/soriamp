@@ -192,7 +192,8 @@ enum MetadataLoader {
                                            options: [.skipsHiddenFiles])?.allObjects as? [URL]) ?? []
                 let files = items.filter { audioExtensions.contains($0.pathExtension.lowercased()) }
                     .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-                result += files.map { Track(url: $0) }
+                // 폴더로 넣은 곡은 그 곡이 든 폴더를 앨범으로 묶음(하위 폴더마다 따로)
+                result += files.map { Track(url: $0, group: $0.deletingLastPathComponent().path) }
             } else if PlaylistFile.extensions.contains(url.pathExtension.lowercased()) {
                 result += (try? PlaylistFile.read(url)) ?? []
             } else if audioExtensions.contains(url.pathExtension.lowercased()) {
