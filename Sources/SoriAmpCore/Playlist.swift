@@ -214,7 +214,8 @@ public final class Playlist {
         return firstOfAlbum(list[n], shuffle: shuffle)
     }
 
-    private func firstOfAlbum(_ r: Range<Int>, shuffle: Bool) -> Int {
+    /// 앨범을 처음부터 들을 때의 첫 곡
+    public func firstOfAlbum(_ r: Range<Int>, shuffle: Bool) -> Int {
         guard shuffle else { return r.lowerBound }
         ensureShuffleOrder()
         let ids = Set(tracks[r].map(\.id))

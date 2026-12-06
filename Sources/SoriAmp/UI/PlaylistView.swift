@@ -48,8 +48,36 @@ final class PlaylistView: BaseView {
         return icons.enumerated().map { i, v in (v.0, v.1, CGRect(x: x0 + CGFloat(i) * 9, y: y, width: 8, height: 8)) }
     }
 
+    /// 화면의 한 줄: 앨범 제목 줄이거나 곡
+    private enum Row {
+        case album(Range<Int>)
+        case track(Int)
+
+        var firstTrack: Int {
+            switch self {
+            case .album(let r): return r.lowerBound
+            case .track(let i): return i
+            }
+        }
+    }
+
+    /// 폴더로 넣은 앨범 앞에는 제목 줄을 끼움. 앨범 없이 넣은 곡은 제목 줄 없이 그대로 보임
+    private var rows: [Row] {
+        var out: [Row] = []
+        out.reserveCapacity(playlist.count + 8)
+        for r in playlist.albums {
+            if playlist.tracks[r.lowerBound].group != nil { out.append(.album(r)) }
+            out += r.map { .track($0) }
+        }
+        return out
+    }
+
+    private func displayRow(ofTrack i: Int) -> Int {
+        rows.firstIndex { if case .track(i) = $0 { return true } else { return false } } ?? i
+    }
+
     private var visibleRows: Int { max(1, Int(listRect.height / rowH)) }
-    private var maxScroll: CGFloat { CGFloat(max(0, playlist.count - visibleRows)) }
+    private var maxScroll: CGFloat { CGFloat(max(0, rows.count - visibleRows)) }
 
     private func clampScroll() { scrollRow = max(0, min(scrollRow, maxScroll)) }
 
@@ -130,14 +158,19 @@ final class PlaylistView: BaseView {
         clampScroll()
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: r.insetBy(dx: 1, dy: 1)).addClip()
+        let all = rows
         let first = Int(scrollRow)
-        let last = min(playlist.count, first + visibleRows + 1)
+        let last = min(all.count, first + visibleRows + 1)
         let current = playlist.currentIndex
         let numW = Draw.textWidth("\(playlist.count).", size: fontSize, mono: true) + 2
         if first < last {
-            for i in first..<last {
-                let y = r.minY + 1 + CGFloat(i - first) * rowH
+            for k in first..<last {
+                let y = r.minY + 1 + CGFloat(k - first) * rowH
                 let row = CGRect(x: r.minX + 1, y: y, width: r.width - 2, height: rowH)
+                guard case .track(let i) = all[k] else {
+                    if case .album(let range) = all[k] { drawAlbumRow(range, row, t, playing: current.map(range.contains) ?? false) }
+                    continue
+                }
                 let track = playlist.tracks[i]
                 if playlist.isSelected(i) { Draw.fill(row, t.listSelected.ns) }
                 let color = (i == current ? t.listCurrent : t.listText).ns
@@ -158,6 +191,22 @@ final class PlaylistView: BaseView {
                       color: t.listText.mixed(with: t.listBackground, 0.5).ns, align: .center)
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// 앨범 제목 줄: 폴더 이름, 곡 수, 전체 길이
+    private func drawAlbumRow(_ range: Range<Int>, _ row: CGRect, _ t: Theme, playing: Bool) {
+        let tracks = playlist.tracks[range]
+        let selected = tracks.allSatisfy { playlist.selection.contains($0.id) }
+        Draw.fill(row, (selected ? t.listSelected : t.listText.mixed(with: t.listBackground, 0.82)).ns)
+        let color = (playing ? t.listCurrent : t.listText).ns
+        let total = tracks.reduce(0) { $0 + ($1.duration ?? 0) }
+        let info = "\(tracks.count)곡" + (total > 0 ? " · \(TimeFormat.long(total))" : "")
+        let infoW = Draw.textWidth(info, size: fontSize, mono: true) + 3
+        Draw.text("▾ " + (tracks.first?.groupName ?? ""),
+                  in: CGRect(x: row.minX + 3, y: row.minY, width: row.width - infoW - 8, height: rowH),
+                  size: fontSize, color: color, weight: .bold)
+        Draw.text(info, in: CGRect(x: row.maxX - infoW - 1, y: row.minY, width: infoW, height: rowH), size: fontSize,
+                  color: color, align: .right, mono: true)
     }
 
     private func drawScrollbar(_ t: Theme) {
@@ -227,11 +276,22 @@ final class PlaylistView: BaseView {
 
     // MARK: 마우스
 
-    private func row(at p: CGPoint) -> Int? {
+    private func row(at p: CGPoint) -> Row? {
         let r = listRect
         guard r.contains(p) else { return nil }
-        let i = Int(scrollRow) + Int((p.y - r.minY - 1) / rowH)
-        return playlist.tracks.indices.contains(i) ? i : nil
+        let k = Int(scrollRow) + Int((p.y - r.minY - 1) / rowH)
+        let all = rows
+        return all.indices.contains(k) ? all[k] : nil
+    }
+
+    /// 화면 줄 위치(y)에 해당하는 곡 번호. 끌어서 옮길 때 씀
+    private func trackIndex(atY y: CGFloat) -> Int {
+        let all = rows
+        let k = Int(scrollRow) + Int(floor((y - listRect.minY - 1) / rowH))
+        guard !all.isEmpty else { return 0 }
+        if k < 0 { return all[0].firstTrack - 1 }
+        if k >= all.count { return playlist.count }
+        return all[k].firstTrack
     }
 
     private var titleButtons: [(String, CGRect)] {
@@ -279,11 +339,30 @@ final class PlaylistView: BaseView {
             return true
         }
         guard listRect.contains(p) else { return false }
-        guard let i = row(at: p) else {
+        guard let hit = row(at: p) else {
             playlist.selectNone()
             controller.changed()
             return true
         }
+        if case .album(let range) = hit {
+            // 앨범 줄: 누르면 앨범 곡을 모두 고르고(끌어서 앨범째 옮길 수 있음), 두 번 누르면 앨범을 처음부터 재생
+            if e.clickCount == 2 {
+                controller.playIndex(playlist.firstOfAlbum(range, shuffle: controller.shuffle))
+                return true
+            }
+            let ids = Set(playlist.tracks[range].map(\.id))
+            if e.modifierFlags.contains(.command) {
+                if ids.isSubset(of: playlist.selection) { playlist.selection.subtract(ids) } else { playlist.selection.formUnion(ids) }
+            } else {
+                playlist.selection = ids
+                dragRow = range.lowerBound
+                dragMoved = 0
+            }
+            anchor = range.lowerBound
+            controller.changed()
+            return true
+        }
+        guard case .track(let i) = hit else { return true }
         let id = playlist.tracks[i].id
         if e.clickCount == 2 {
             controller.playIndex(i)
@@ -311,7 +390,7 @@ final class PlaylistView: BaseView {
         }
         if let start = dragRow {
             // 선택한 곡들을 끌어서 순서 바꾸기
-            let target = Int(scrollRow) + Int(floor((p.y - listRect.minY - 1) / rowH))
+            let target = trackIndex(atY: p.y)
             let want = target - start - dragMoved
             if want != 0 {
                 dragMoved += playlist.moveSelected(by: want)
@@ -386,7 +465,7 @@ final class PlaylistView: BaseView {
     }
 
     override func dropped(_ urls: [URL], at p: CGPoint) {
-        let idx = row(at: p) ?? (listRect.contains(p) ? playlist.count : nil)
+        let idx = row(at: p)?.firstTrack ?? (listRect.contains(p) ? playlist.count : nil)
         if let idx, urls.allSatisfy({ !YouTube.isYouTubeURL($0) }) {
             controller.add(urls, replace: false, at: idx)
         } else {
@@ -413,8 +492,9 @@ final class PlaylistView: BaseView {
                 guard playlist.tracks.indices.contains(n) else { return true }
                 playlist.selection = [playlist.tracks[n].id]
                 anchor = n
-                if CGFloat(n) < scrollRow { scrollRow = CGFloat(n) }
-                if CGFloat(n) >= scrollRow + CGFloat(visibleRows) { scrollRow = CGFloat(n - visibleRows + 1) }
+                let k = displayRow(ofTrack: n)
+                if CGFloat(k) < scrollRow { scrollRow = CGFloat(k) }
+                if CGFloat(k) >= scrollRow + CGFloat(visibleRows) { scrollRow = CGFloat(k - visibleRows + 1) }
             }
         case 0 where cmd:  // ⌘A
             playlist.selectAll()
@@ -427,7 +507,8 @@ final class PlaylistView: BaseView {
 
     /// 현재 곡이 보이게 스크롤
     func revealCurrent() {
-        guard let i = playlist.currentIndex else { return }
+        guard let c = playlist.currentIndex else { return }
+        let i = displayRow(ofTrack: c)
         if CGFloat(i) < scrollRow || CGFloat(i) >= scrollRow + CGFloat(visibleRows) {
             scrollRow = CGFloat(i) - CGFloat(visibleRows / 2)
             clampScroll()
