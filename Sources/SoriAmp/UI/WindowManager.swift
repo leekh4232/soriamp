@@ -48,7 +48,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
         windows[.main]?.contentView?.needsDisplay = true
         if frameCount % 8 == 0 {
             windows[.playlist]?.contentView?.needsDisplay = true
-            PlayerController.shared.noteHealthyPlayback()
+            PlayerController.shared.tick()
         }
     }
 

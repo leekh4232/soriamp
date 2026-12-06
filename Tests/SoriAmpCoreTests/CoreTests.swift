@@ -229,3 +229,75 @@ private func tracks(_ n: Int) -> [Track] {
         #expect(!AppVersion.isNewer("0.1.0", than: "0.1.1"))
     }
 }
+
+@Suite struct LyricsTests {
+    @Test func lrc_시간순_정렬과_정보태그_무시() {
+        let text = "[ar:가수]\n[ti:제목]\n[00:12.50]둘째 줄\n[00:01.00][00:20]반복 줄\n[01:02:30]셋째 줄"
+        let l = Lyrics.parse(text)
+        #expect(l.isSynced)
+        #expect(l.lines.map(\.text) == ["반복 줄", "둘째 줄", "반복 줄", "셋째 줄"])
+        #expect(l.lines.map { $0.time ?? -1 } == [1, 12.5, 20, 62.3])
+        #expect(l.index(at: 0.5) == nil)
+        #expect(l.index(at: 13) == 1)
+        #expect(l.index(at: 999) == 3)
+    }
+
+    @Test func lrc_offset은_가사를_앞당김() {
+        let l = Lyrics.parse("[offset:500]\n[00:10.00]가")
+        #expect(l.lines.first?.time == 9.5)
+    }
+
+    @Test func 시간없는_가사는_일반가사() {
+        let l = Lyrics.parse("\n첫 줄\n\n둘째 줄\n")
+        #expect(!l.isSynced)
+        #expect(l.lines.map(\.text) == ["첫 줄", "", "둘째 줄"])
+        #expect(l.index(at: 5) == nil)
+    }
+}
+
+@Suite struct ReplayGainTests {
+    @Test func 값_읽기() {
+        #expect(ReplayGain.parseGain("-6.54 dB") == -6.54)
+        #expect(ReplayGain.parseGain("+1.20 dB") == 1.2)
+        #expect(ReplayGain.parseGain("\u{2212}3,5 dB") == -3.5)
+        #expect(ReplayGain.parseGain("없음") == nil)
+        let v = ReplayGain.values(from: ["REPLAYGAIN_TRACK_GAIN": "-6 dB", "replaygain_album_gain": "-4 dB"])
+        #expect(v == ReplayGain.Values(trackGain: -6, albumGain: -4))
+    }
+
+    @Test func 음량은_줄이기만_함() {
+        let v = ReplayGain.Values(trackGain: -6.0206, albumGain: 3)
+        #expect(abs(ReplayGain.factor(v, mode: .track) - 0.5) < 0.001)
+        #expect(ReplayGain.factor(v, mode: .album) == 1)
+        #expect(ReplayGain.factor(v, mode: .off) == 1)
+        #expect(abs(ReplayGain.factor(ReplayGain.Values(trackGain: -6.0206), mode: .album) - 0.5) < 0.001)
+    }
+
+    @Test func id3_TXXX와_USLT() {
+        func frame(_ id: String, _ body: [UInt8]) -> ID3.RawFrame { ID3.RawFrame(id: id, flags: [0, 0], content: body) }
+        let txxx = frame("TXXX", [3] + Array("REPLAYGAIN_TRACK_GAIN".utf8) + [0] + Array("-7.10 dB".utf8))
+        let uslt = frame("USLT", [3] + Array("kor".utf8) + [0] + Array("[00:01.00]안녕\n".utf8))
+        let e = ID3.extras([txxx, uslt])
+        #expect(e.userText["REPLAYGAIN_TRACK_GAIN"] == "-7.10 dB")
+        #expect(e.lyrics == "[00:01.00]안녕")
+    }
+}
+
+@Suite struct ScrobbleTests {
+    @Test func 기록_기준() {
+        #expect(Scrobble.threshold(duration: 30) == nil)
+        #expect(Scrobble.threshold(duration: 200) == 100)
+        #expect(Scrobble.threshold(duration: 1000) == 240)
+        #expect(Scrobble.shouldScrobble(duration: 200, played: 100))
+        #expect(!Scrobble.shouldScrobble(duration: 200, played: 99))
+    }
+
+    @Test func 서명은_format을_빼고_이름순() {
+        // md5("api_keyxxmethodauth.getTokensecret")
+        let sig = Scrobble.signature(["method": "auth.getToken", "api_key": "xx", "format": "json"], secret: "secret")
+        #expect(sig == "8b6693a590f6bfb08f0cdd6c71fedef3")
+        #expect(sig == Scrobble.signature(["api_key": "xx", "method": "auth.getToken"], secret: "secret"))
+        #expect(String(decoding: Scrobble.formBody(["b": "가 나", "a": "1&2"]), as: UTF8.self)
+                == "a=1%262&b=%EA%B0%80%20%EB%82%98")
+    }
+}

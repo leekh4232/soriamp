@@ -505,7 +505,7 @@ final class PreferencesWindow: PanelController {
     private let ffmpegLabel = PanelController.label("", secondary: true)
 
     init() {
-        super.init(window: Self.makeWindow("환경설정", size: NSSize(width: 560, height: 660)))
+        super.init(window: Self.makeWindow("환경설정", size: NSSize(width: 600, height: 470)))
         key = "prefs"
         build()
     }
@@ -537,38 +537,166 @@ final class PreferencesWindow: PanelController {
         falloff.action = #selector(falloffChanged)
         updateTools()
         let checkNow = Self.button("지금 확인", self, #selector(checkTools))
+        devicePopup.target = self
+        devicePopup.action = #selector(deviceChosen)
+        fillDevices()
+        gainPopup.addItems(withTitles: ["끄기 (원음 그대로)", "곡 기준", "앨범 기준"])
+        gainPopup.selectItem(at: ReplayGain.Mode.allCases.firstIndex(of: c.replayGainMode) ?? 0)
+        gainPopup.target = self
+        gainPopup.action = #selector(gainChosen)
 
-        let views: [NSView] = [
-            Self.label("음질", bold: true),
+        let sound: [NSView] = [
+            NSStackView(views: [Self.label("출력 장치"), devicePopup]),
+            deviceLabel,
+            check("exclusive", "독점 모드", c.exclusive,
+                  help: "켜 두는 동안 이 장치를 SoriAmp만 쓰게 해 다른 앱 소리가 섞이지 않게 함. 그동안 다른 앱의 소리는 다른 출력 장치로 나가거나, 다른 장치가 없으면 나지 않음"),
             check("matchRate", "출력 장치 샘플레이트를 곡에 맞춤 (권장)", c.matchDeviceRate,
                   help: "44.1kHz 곡은 44.1kHz로, 96kHz 곡은 96kHz로 장치를 바꿔 macOS의 리샘플링 없이 원음 그대로 내보냄. 끄면 장치 설정을 그대로 둠"),
-            deviceLabel,
             check("headroom", "EQ 클리핑 방지 (권장)", c.eqHeadroom,
                   help: "EQ로 올린 만큼 전체 음량을 낮춰 소리가 찌그러지지 않게 함"),
-            Self.label("볼륨을 100%로 두고 EQ를 끄면 신호에 아무 처리도 하지 않음", secondary: true),
-            NSBox.separator(),
-            Self.label("화면", bold: true),
+            Self.label("볼륨을 100%로 두고 EQ와 음량 평준화를 끄면 신호에 아무 처리도 하지 않음", secondary: true),
+        ]
+        let play: [NSView] = [
+            check("gapless", "갭리스 재생 (권장)", c.gapless,
+                  help: "형식이 같은 다음 곡을 미리 이어 붙여 라이브·클래식 앨범처럼 이어지는 곡 사이가 끊기지 않게 함"),
+            NSStackView(views: [Self.label("음량 평준화"), gainPopup]),
+            helpLabel("파일 태그의 ReplayGain 값으로 곡마다 다른 음량을 맞춤. 소리를 줄이는 쪽으로만 적용해 찌그러지지 않음. 값이 없는 곡과 유튜브·라디오는 그대로 재생함"),
+        ]
+        let screen: [NSView] = [
             check("scroll", "곡 제목 흐르게 하기", c.scrollTitle),
             check("peaks", "시각화 피크 표시", c.visPeaks),
             check("remaining", "남은 시간으로 표시", c.showRemaining),
             NSStackView(views: [Self.label("시각화 떨어지는 속도"), falloff]),
-            NSBox.separator(),
-            Self.label("업데이트", bold: true),
+        ]
+        let update: [NSView] = [
             check("appUpdate", "SoriAmp 새 버전 자동 확인 (권장)", AppUpdater.autoCheck,
                   help: "하루 한 번 GitHub 릴리스를 확인하고, 새 버전이 있으면 설치할지 물어봄. 지금 버전 \(AppUpdater.currentVersion)"),
             NSBox.separator(),
-            Self.label("유튜브·라디오", bold: true),
             check("autoUpdate", "yt-dlp·deno 자동 업데이트 (권장)", ToolUpdater.autoUpdate,
-                  help: "하루 한 번 GitHub에서 최신 버전을 받아 앱 지원 폴더에 둠. 유튜브 재생이 막히면 바로 확인함. 받은 파일은 체크섬이 맞을 때만 설치함"),
+                  help: "유튜브 재생에 쓰는 도구. 하루 한 번 GitHub에서 최신 버전을 받아 앱 지원 폴더에 둠. 유튜브 재생이 막히면 바로 확인함. 받은 파일은 체크섬이 맞을 때만 설치함"),
             NSStackView(views: [checkNow, toolsLabel]),
             ffmpegLabel,
         ]
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        Self.pin(stack, in: window!.contentView!, inset: 20)
+        let tabs = NSTabView()
+        for (title, views) in [("음질", sound), ("재생", play), ("화면", screen), ("Last.fm", lastFMViews()), ("업데이트", update)] {
+            let item = NSTabViewItem()
+            item.label = title
+            let stack = NSStackView(views: views)
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 10
+            let holder = NSView()
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            holder.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(lessThanOrEqualTo: holder.trailingAnchor, constant: -16),
+                stack.topAnchor.constraint(equalTo: holder.topAnchor, constant: 16),
+            ])
+            item.view = holder
+            tabs.addTabViewItem(item)
+        }
+        Self.pin(tabs, in: window!.contentView!, inset: 12)
         falloff.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        devicePopup.widthAnchor.constraint(equalToConstant: 300).isActive = true
+    }
+
+    private let devicePopup = NSPopUpButton()
+    private let gainPopup = NSPopUpButton()
+    private var deviceUIDs: [String?] = []
+
+    private func helpLabel(_ s: String) -> NSTextField {
+        let h = Self.label(s, secondary: true)
+        h.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        h.lineBreakMode = .byWordWrapping
+        h.preferredMaxLayoutWidth = 480
+        return h
+    }
+
+    private func fillDevices() {
+        devicePopup.removeAllItems()
+        let list = OutputDevice.all
+        deviceUIDs = [nil] + list.map(\.uid)
+        devicePopup.addItems(withTitles: ["시스템 기본 출력"] + list.map(\.name))
+        devicePopup.selectItem(at: deviceUIDs.firstIndex(of: OutputDevice.selectedUID) ?? 0)
+    }
+
+    @objc private func deviceChosen() {
+        let i = devicePopup.indexOfSelectedItem
+        guard deviceUIDs.indices.contains(i) else { return }
+        c.setOutputDevice(deviceUIDs[i])
+        updateDevice()
+    }
+
+    @objc private func gainChosen() {
+        let i = gainPopup.indexOfSelectedItem
+        guard ReplayGain.Mode.allCases.indices.contains(i) else { return }
+        c.replayGainMode = ReplayGain.Mode.allCases[i]
+    }
+
+    // MARK: Last.fm
+
+    private let lfmKey = NSTextField(string: "")
+    private let lfmSecret = NSSecureTextField(string: "")
+    private let lfmStatus = PanelController.label("", secondary: true)
+    private let lfmButton = NSButton()
+
+    private func lastFMViews() -> [NSView] {
+        lfmKey.stringValue = LastFM.apiKey
+        lfmKey.placeholderString = "API 키"
+        lfmSecret.stringValue = LastFM.secret
+        lfmSecret.placeholderString = "Shared secret"
+        lfmButton.bezelStyle = .rounded
+        lfmButton.target = self
+        lfmButton.action = #selector(lastFMButton)
+        let link = Self.button("API 키 만들기 페이지 열기", self, #selector(openLastFMAPI))
+        let grid = NSGridView(views: [[Self.label("API 키"), lfmKey], [Self.label("비밀값"), lfmSecret]])
+        grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 1).width = 340
+        updateLastFM()
+        return [
+            check("lastfm", "들은 곡을 Last.fm에 기록", LastFM.enabled,
+                  help: "30초보다 긴 곡을 절반 또는 4분 넘게 들으면 기록함. 인터넷이 끊겨 보내지 못한 기록은 모아 두었다가 다음에 함께 보냄"),
+            helpLabel("Last.fm에서 API 계정을 만든 뒤 API 키와 Shared secret을 넣고 연결을 누르면 브라우저에서 허용을 받음. 비밀값과 로그인 정보는 macOS 키체인에 저장함"),
+            link,
+            grid,
+            NSStackView(views: [lfmButton, lfmStatus]),
+        ]
+    }
+
+    private func updateLastFM() {
+        if LastFM.isConnected {
+            lfmButton.title = "연결 해제"
+            lfmStatus.stringValue = "연결됨: \(LastFM.userName ?? "")"
+        } else {
+            lfmButton.title = "연결"
+            lfmStatus.stringValue = "연결 안 됨"
+        }
+        lfmKey.isEnabled = !LastFM.isConnected
+        lfmSecret.isEnabled = !LastFM.isConnected
+    }
+
+    @objc private func openLastFMAPI() {
+        NSWorkspace.shared.open(URL(string: "https://www.last.fm/api/account/create")!)
+    }
+
+    @objc private func lastFMButton() {
+        if LastFM.isConnected {
+            LastFM.disconnect()
+            updateLastFM()
+            return
+        }
+        guard !lfmKey.stringValue.isEmpty, !lfmSecret.stringValue.isEmpty else {
+            lfmStatus.stringValue = "API 키와 비밀값을 모두 넣으세요"
+            return
+        }
+        lfmButton.isEnabled = false
+        lfmStatus.stringValue = "연결 중…"
+        LastFM.connect(apiKey: lfmKey.stringValue, secret: lfmSecret.stringValue) { [weak self] error in
+            self?.lfmButton.isEnabled = true
+            self?.updateLastFM()
+            if let error { self?.lfmStatus.stringValue = "연결 실패: \(error)" }
+        }
     }
 
     private func updateDevice() {
@@ -585,6 +713,9 @@ final class PreferencesWindow: PanelController {
         case "remaining": c.showRemaining = on
         case "autoUpdate": ToolUpdater.autoUpdate = on
         case "appUpdate": AppUpdater.autoCheck = on
+        case "exclusive": c.exclusive = on
+        case "gapless": c.gapless = on
+        case "lastfm": LastFM.enabled = on
         default: break
         }
         updateDevice()
@@ -626,5 +757,105 @@ extension NSBox {
         let b = NSBox()
         b.boxType = .separator
         return b
+    }
+}
+
+// MARK: - 가사
+
+/// 지금 곡의 가사. 시간이 있는 가사(LRC)면 부르는 줄을 강조하고 가운데로 따라감
+final class LyricsPanel: PanelController {
+    static func show() { _ = present("lyrics") { LyricsPanel() } }
+
+    private let c = PlayerController.shared
+    private let text = NSTextView()
+    private let scroll = NSScrollView()
+    private var shownTrack: UUID?
+    private var shownLyrics: Lyrics?
+    private var ranges: [NSRange] = []
+    private var current: Int?
+    private var timer: Timer?
+    private let baseFont = NSFont.systemFont(ofSize: 15)
+    private let boldFont = NSFont.boldSystemFont(ofSize: 17)
+
+    init() {
+        super.init(window: Self.makeWindow("가사", size: NSSize(width: 420, height: 520)))
+        key = "lyrics"
+        text.isEditable = false
+        text.isSelectable = true
+        text.drawsBackground = false
+        text.textContainerInset = NSSize(width: 12, height: 24)
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        scroll.documentView = text
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        Self.pin(scroll, in: window!.contentView!, inset: 0)
+        NotificationCenter.default.addObserver(self, selector: #selector(update), name: .soriChanged, object: nil)
+        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.follow() }
+        update()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func windowWillClose(_ notification: Notification) {
+        timer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+        super.windowWillClose(notification)
+    }
+
+    @objc private func update() {
+        let t = c.currentTrack
+        window?.title = t.map { "가사 — \($0.displayTitle)" } ?? "가사"
+        guard t?.id != shownTrack || c.lyrics != shownLyrics else { return }
+        shownTrack = t?.id
+        shownLyrics = c.lyrics
+        current = nil
+        let center = NSMutableParagraphStyle()
+        center.alignment = .center
+        center.paragraphSpacing = 8
+        let out = NSMutableAttributedString()
+        ranges = []
+        if let l = c.lyrics {
+            for (i, line) in l.lines.enumerated() {
+                let start = out.length
+                out.append(NSAttributedString(string: line.text.isEmpty ? " " : line.text,
+                                              attributes: [.font: baseFont, .foregroundColor: l.isSynced ? NSColor.secondaryLabelColor : NSColor.labelColor,
+                                                           .paragraphStyle: center]))
+                ranges.append(NSRange(location: start, length: out.length - start))
+                if i < l.lines.count - 1 { out.append(NSAttributedString(string: "\n")) }
+            }
+        } else {
+            let msg = t == nil ? "재생 중인 곡이 없음"
+                : "가사 없음\n\n같은 폴더에 같은 이름의 .lrc 파일을 두거나\n파일 태그에 가사를 넣으면 여기에 보임"
+            out.append(NSAttributedString(string: msg, attributes: [.font: baseFont, .foregroundColor: NSColor.secondaryLabelColor,
+                                                                    .paragraphStyle: center]))
+        }
+        text.textStorage?.setAttributedString(out)
+        text.scroll(.zero)
+        follow()
+    }
+
+    /// 부르는 줄을 굵게 하고 창 가운데로 옮김
+    private func follow() {
+        guard let l = shownLyrics, l.isSynced else { return }
+        let i = l.index(at: c.currentTime)
+        guard i != current, let storage = text.textStorage else { return }
+        if let old = current, ranges.indices.contains(old) {
+            storage.addAttributes([.font: baseFont, .foregroundColor: NSColor.secondaryLabelColor], range: ranges[old])
+        }
+        current = i
+        guard let i, ranges.indices.contains(i), let lm = text.layoutManager, let tc = text.textContainer else { return }
+        storage.addAttributes([.font: boldFont, .foregroundColor: NSColor.labelColor], range: ranges[i])
+        let glyphs = lm.glyphRange(forCharacterRange: ranges[i], actualCharacterRange: nil)
+        var rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
+        rect.origin.y += text.textContainerInset.height
+        let visible = scroll.contentView.bounds.height
+        let y = max(0, rect.midY - visible / 2)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.25
+            scroll.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: y))
+        }
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 }

@@ -49,12 +49,14 @@ enum Menus {
         m.addItem(.separator())
         m.addItem(ActionItem("이퀄라이저", checked: wm.isVisible(.eq)) { wm.toggleVisible(.eq) })
         m.addItem(ActionItem("재생목록", checked: wm.isVisible(.playlist)) { wm.toggleVisible(.playlist) })
+        m.addItem(ActionItem("가사") { LyricsPanel.show() })
         m.addItem(.separator())
         m.addItem(submenu("테마", themeItems()))
         m.addItem(submenu("크기", scaleItems()))
         m.addItem(submenu("시각화", visItems()))
         m.addItem(.separator())
         m.addItem(submenu("재생", playbackItems()))
+        m.addItem(submenu("출력 장치", outputItems()))
         m.addItem(ActionItem("항상 위에", checked: wm.alwaysOnTop) { wm.setAlwaysOnTop(!wm.alwaysOnTop) })
         m.addItem(ActionItem("환경설정…") { PreferencesWindow.show() })
         m.addItem(.separator())
@@ -74,7 +76,41 @@ enum Menus {
          ActionItem("곡으로 이동…") { JumpPanel.show() },
          .separator(),
          ActionItem("셔플", checked: c.shuffle) { c.shuffle.toggle() },
-         ActionItem("반복", checked: c.repeatOn) { c.repeatOn.toggle() }]
+         ActionItem("반복", checked: c.repeatOn) { c.repeatOn.toggle() },
+         ActionItem("갭리스 재생", checked: c.gapless) { c.gapless.toggle() },
+         submenu("음량 평준화", replayGainItems()),
+         .separator(),
+         submenu("취침 타이머", sleepItems())]
+    }
+
+    static func replayGainItems() -> [NSMenuItem] {
+        let names: [(ReplayGain.Mode, String)] = [(.off, "끄기 (원음 그대로)"), (.track, "곡 기준"), (.album, "앨범 기준")]
+        return names.map { m, title in ActionItem(title, checked: c.replayGainMode == m) { c.replayGainMode = m } }
+    }
+
+    static func sleepItems() -> [NSMenuItem] {
+        let off = c.sleepAt == nil && !c.sleepAfterTrack
+        var items: [NSMenuItem] = [ActionItem("끄기", checked: off) { c.setSleep(minutes: nil) }]
+        if let at = c.sleepAt {
+            let left = max(1, Int((at.timeIntervalSinceNow / 60).rounded(.up)))
+            let info = NSMenuItem(title: "\(left)분 남음", action: nil, keyEquivalent: "")
+            info.isEnabled = false
+            items.append(info)
+        }
+        items.append(.separator())
+        items += [15, 30, 45, 60, 90].map { (m: Int) in ActionItem("\(m)분 뒤") { c.setSleep(minutes: m) } }
+        items.append(ActionItem("이 곡이 끝나면", checked: c.sleepAfterTrack) { c.setSleepAfterTrack() })
+        return items
+    }
+
+    static func outputItems() -> [NSMenuItem] {
+        let selected = OutputDevice.selectedUID
+        var items: [NSMenuItem] = [ActionItem("시스템 기본 출력", checked: selected == nil) { c.setOutputDevice(nil) }]
+        items.append(.separator())
+        items += OutputDevice.all.map { d in ActionItem(d.name, checked: d.uid == selected) { c.setOutputDevice(d.uid) } }
+        items.append(.separator())
+        items.append(ActionItem("독점 모드", checked: c.exclusive) { c.exclusive.toggle() })
+        return items
     }
 
     static func themeItems() -> [NSMenuItem] {
@@ -318,9 +354,11 @@ enum Menus {
         ]
         top("편집", edit)
         top("재생", playbackItems())
+        top("출력 장치", outputItems())
         top("보기", [
             ActionItem("이퀄라이저", key: "e", modifiers: [.command, .option]) { wm.toggleVisible(.eq) },
             ActionItem("재생목록", key: "p", modifiers: [.command, .option]) { wm.toggleVisible(.playlist) },
+            ActionItem("가사", key: "l", modifiers: [.command, .option]) { LyricsPanel.show() },
             .separator(),
             ActionItem("크게", key: "=") { wm.setScale(wm.scale * 1.1) },
             ActionItem("작게", key: "-") { wm.setScale(wm.scale / 1.1) },
@@ -350,6 +388,7 @@ enum Menus {
         func menuNeedsUpdate(_ menu: NSMenu) {
             switch menu.title {
             case "재생": replace(menu, playbackItems())
+            case "출력 장치": replace(menu, outputItems())
             case "테마": replace(menu, themeItems())
             case "시각화": replace(menu, visItems())
             default: break
@@ -364,7 +403,7 @@ enum Menus {
 
     static func attachRefresher(_ bar: NSMenu) {
         func walk(_ m: NSMenu) {
-            if ["재생", "테마", "시각화"].contains(m.title) { m.delegate = Refresher.shared }
+            if ["재생", "출력 장치", "테마", "시각화"].contains(m.title) { m.delegate = Refresher.shared }
             for i in m.items { if let s = i.submenu { walk(s) } }
         }
         walk(bar)

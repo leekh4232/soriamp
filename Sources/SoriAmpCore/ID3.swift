@@ -72,6 +72,48 @@ public enum ID3 {
         return merged.isEmpty ? nil : merged
     }
 
+    /// 사용자 정의 글(TXXX, 예: REPLAYGAIN_TRACK_GAIN)과 가사(USLT)
+    public static func extras(url: URL) -> (userText: [String: String], lyrics: String?) {
+        guard let data = try? Data(contentsOf: url, options: .alwaysMapped), let tag = readV2(data) else { return ([:], nil) }
+        return extras(tag.frames)
+    }
+
+    static func extras(_ frames: [RawFrame]) -> (userText: [String: String], lyrics: String?) {
+        var text: [String: String] = [:]
+        var lyrics: String?
+        for f in frames {
+            switch f.id {
+            case "TXXX", "TXX":
+                if let (k, v) = decodeUserText(f.content), !k.isEmpty { text[k] = v }
+            case "USLT", "ULT":
+                if lyrics == nil {
+                    let s = decodeComment(f.content).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty { lyrics = s }
+                }
+            default: break
+            }
+        }
+        return (text, lyrics)
+    }
+
+    /// 인코딩 1바이트 + 설명 + 값
+    static func decodeUserText(_ content: [UInt8]) -> (String, String)? {
+        guard content.count > 1 else { return nil }
+        let enc = content[0]
+        let rest = Array(content[1...])
+        let wide = enc == 1 || enc == 2
+        var i = 0
+        if wide {
+            while i + 1 < rest.count && !(rest[i] == 0 && rest[i + 1] == 0) { i += 2 }
+        } else {
+            while i < rest.count && rest[i] != 0 { i += 1 }
+        }
+        let key = decodeString(Array(rest[..<i]), encoding: enc)
+        let start = min(rest.count, i + (wide ? 2 : 1))
+        // UTF-16 값은 BOM이 따로 붙으므로 설명과 따로 풂
+        return (key, decodeString(Array(rest[start...]), encoding: enc))
+    }
+
     public static func readV1(_ data: Data) -> TagInfo? {
         guard data.count >= 128 else { return nil }
         let b = [UInt8](data.suffix(128))

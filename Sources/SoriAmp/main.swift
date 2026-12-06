@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = bar
         PlayerController.shared.restore()
         WindowManager.shared.setup()
+        NowPlaying.shared.setup()
         launched = true
         // 터미널에서 실행 인자로 준 파일·주소: SoriAmp <파일|유튜브 주소|라디오 주소>...
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
@@ -51,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WindowManager.shared.save()
         // 바꿔 둔 출력 장치 샘플레이트를 원래대로
         OutputDevice.restoreOriginal()
+        OutputDevice.releaseHog()
     }
 }
 

@@ -21,6 +21,13 @@ final class AudioEngine {
     private var streamURL: URL?
     private var streamEnded = false
     private var startSeconds: Double = 0
+    /// 지금 곡이 시작된 플레이어 샘플 위치. 갭리스로 다음 곡을 이어 붙이면 앞 곡 길이만큼 늘어남
+    private var baseSampleTime: AVAudioFramePosition = 0
+    /// 지금 곡에서 예약한 프레임 수
+    private var segmentFrames: AVAudioFramePosition = 0
+    /// 갭리스로 이어 붙여 둔 다음 곡
+    private var nextFile: AVAudioFile?
+    private var boundDevice: AudioDeviceID?
     private var generation = 0
     private var ignoreConfigChangeUntil = Date.distantPast
 
@@ -35,11 +42,21 @@ final class AudioEngine {
 
     /// 곡이 끝까지 재생됨
     var onFinish: (() -> Void)?
+    /// 갭리스로 이어 붙인 다음 곡이 시작됨
+    var onAdvance: (() -> Void)?
     var onStreamTitle: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
     /// 출력 장치 샘플레이트를 곡에 맞출지(설정)
     var matchDeviceRate = true
+    /// 출력 장치를 독점할지(설정)
+    var exclusive = false
+
+    private var userVolume: Float = 1
+    /// 음량 평준화 값(1 이하)
+    private var gainFactor: Float = 1
+    /// 취침 타이머가 소리를 줄일 때 쓰는 값(0~1)
+    private var fadeFactor: Float = 1
 
     private let visLock = NSLock()
     private var visSamples = [Float](repeating: 0, count: 1024)
@@ -57,6 +74,19 @@ final class AudioEngine {
         connectGraph(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!)
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
                                                queue: .main) { [weak self] _ in self?.handleConfigurationChange() }
+        watchDefaultDevice()
+    }
+
+    /// 장치를 직접 고정한 뒤에는 시스템 기본 출력이 바뀌어도 엔진이 따라가지 않으므로 따로 지켜봄
+    private func watchDefaultDevice() {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main) { [weak self] _, _ in
+            guard let self, OutputDevice.selectedUID == nil, OutputDevice.hoggedDevice == nil, self.boundDevice != nil,
+                  self.boundDevice != OutputDevice.defaultDevice else { return }
+            self.rebuildOutput()
+        }
     }
 
     // MARK: 그래프
@@ -90,6 +120,7 @@ final class AudioEngine {
 
     private func startEngine() {
         guard !engine.isRunning else { return }
+        if bindDevice(), let g = graphFormat { connectGraph(g) }
         engine.prepare()
         do {
             try engine.start()
@@ -98,9 +129,46 @@ final class AudioEngine {
         }
     }
 
+    /// 고른 출력 장치로 엔진을 연결하고 독점 모드를 맞춤. 장치를 바꿨으면 true. 엔진이 멈춘 상태에서 부름
+    private func bindDevice() -> Bool {
+        guard let dev = OutputDevice.target else { return false }
+        var changed = false
+        // 시스템 기본 출력을 쓰고 한 번도 고정한 적이 없으면 엔진이 알아서 따라가게 둠
+        // 독점할 때는 기본 출력이 옮겨 가도 따라가지 않게 장치를 고정함
+        // 엔진을 다시 켜면 고정을 놓고 기본 출력으로 돌아갈 때가 있어 엔진이 실제로 쓰는 장치와 비교함
+        if (OutputDevice.selectedUID != nil || boundDevice != nil || exclusive)
+            && engine.outputNode.auAudioUnit.deviceID != dev {
+            do {
+                try engine.outputNode.auAudioUnit.setDeviceID(dev)
+                boundDevice = dev
+                changed = true
+            } catch {
+                onError?("출력 장치를 바꿀 수 없음: \(error.localizedDescription)")
+            }
+        }
+        if exclusive {
+            // 엔진이 실제로 소리를 내는 장치를 독점함
+            let actual = engine.outputNode.auAudioUnit.deviceID
+            if !OutputDevice.hog(actual != 0 ? actual : dev) { onError?("다른 앱이 장치를 독점하고 있어 독점 모드를 쓸 수 없음") }
+        } else {
+            OutputDevice.releaseHog()
+        }
+        return changed
+    }
+
+    /// 출력 장치나 독점 모드를 바꾼 뒤 엔진을 다시 세움
+    func rebuildOutput() {
+        ignoreConfigChangeUntil = Date().addingTimeInterval(1.5)
+        rebuild()
+    }
+
     /// 헤드폰 연결 같은 장치 변경 뒤에 엔진을 다시 세우고 같은 위치에서 이어 재생
     private func handleConfigurationChange() {
         guard Date() > ignoreConfigChangeUntil else { return }
+        rebuild()
+    }
+
+    private func rebuild() {
         let t = currentTime
         let was = state
         engine.stop()
@@ -189,6 +257,7 @@ final class AudioEngine {
         generation += 1
         stream?.stop()
         stream = nil
+        nextFile = nil
         player.stop()
         state = .stopped
         startSeconds = 0
@@ -210,9 +279,11 @@ final class AudioEngine {
         let gen = generation
         stream?.stop()
         stream = nil
+        nextFile = nil
         player.stop()
         startEngine()
         startSeconds = t
+        baseSampleTime = 0
         state = play ? .playing : .paused
 
         if let file {
@@ -223,9 +294,10 @@ final class AudioEngine {
                 DispatchQueue.main.async { [weak self] in self?.finished(gen) }
                 return
             }
+            segmentFrames = remaining
             player.scheduleSegment(file, startingFrame: frame, frameCount: AVAudioFrameCount(remaining), at: nil,
                                    completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                DispatchQueue.main.async { self?.finished(gen) }
+                DispatchQueue.main.async { self?.segmentDone(gen) }
             }
             if play { player.play() }
         } else if let url = streamURL {
@@ -306,11 +378,47 @@ final class AudioEngine {
         onFinish?()
     }
 
+    // MARK: 갭리스
+
+    var hasQueuedNext: Bool { nextFile != nil }
+
+    /// 지금 곡 바로 뒤에 다음 파일을 이어 붙여 곡 사이가 끊기지 않게 함
+    /// 형식(샘플레이트·채널)이 지금 곡과 같아야 하며, 다르면 false를 돌려주고 평소처럼 곡이 끝난 뒤 새로 엶
+    func queueNext(_ url: URL) -> Bool {
+        guard state != .stopped, let cur = file, nextFile == nil,
+              let f = try? AVAudioFile(forReading: url),
+              f.processingFormat.sampleRate == cur.processingFormat.sampleRate,
+              f.processingFormat.channelCount == cur.processingFormat.channelCount,
+              f.length > 0 else { return false }
+        let gen = generation
+        player.scheduleFile(f, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async { self?.segmentDone(gen) }
+        }
+        nextFile = f
+        return true
+    }
+
+    /// 예약한 구간 하나가 다 재생됨. 이어 붙인 곡이 있으면 그 곡으로 넘어감
+    private func segmentDone(_ gen: Int) {
+        guard gen == generation else { return }
+        guard let next = nextFile else { finished(gen); return }
+        nextFile = nil
+        file = next
+        baseSampleTime += segmentFrames
+        segmentFrames = next.length
+        startSeconds = 0
+        duration = Double(next.length) / next.processingFormat.sampleRate
+        sourceSampleRate = next.fileFormat.sampleRate
+        sourceChannels = Int(next.fileFormat.channelCount)
+        sourceBitDepth = Int(next.fileFormat.streamDescription.pointee.mBitsPerChannel)
+        onAdvance?()
+    }
+
     var currentTime: Double {
         guard hasSource else { return 0 }
         if state != .stopped, let nt = player.lastRenderTime, let pt = player.playerTime(forNodeTime: nt),
            pt.sampleRate > 0 {
-            let t = startSeconds + Double(pt.sampleTime) / pt.sampleRate
+            let t = startSeconds + Double(pt.sampleTime - baseSampleTime) / pt.sampleRate
             return duration > 0 ? min(max(0, t), duration) : max(0, t)
         }
         return startSeconds
@@ -319,7 +427,23 @@ final class AudioEngine {
     // MARK: 소리 조절
 
     /// 0~1. 1이면 신호를 그대로 보냄
-    func setVolume(_ v: Double) { player.volume = Float(max(0, min(1, v))) }
+    func setVolume(_ v: Double) {
+        userVolume = Float(max(0, min(1, v)))
+        applyVolume()
+    }
+
+    /// 음량 평준화 값. 1이면 손대지 않음
+    func setGain(_ g: Double) {
+        gainFactor = Float(max(0, min(1, g)))
+        applyVolume()
+    }
+
+    func setFade(_ f: Double) {
+        fadeFactor = Float(max(0, min(1, f)))
+        applyVolume()
+    }
+
+    private func applyVolume() { player.volume = userVolume * gainFactor * fadeFactor }
 
     /// -1(왼쪽) ~ 1(오른쪽)
     func setBalance(_ b: Double) { player.pan = Float(max(-1, min(1, b))) }

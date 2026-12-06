@@ -62,6 +62,33 @@ final class PlayerController {
         }
     }
 
+    /// 형식이 같은 다음 곡을 미리 이어 붙여 곡 사이가 끊기지 않게 함
+    var gapless = true { didSet { defaults.set(gapless, forKey: "gapless"); changed() } }
+    /// 음량 평준화. 기본은 꺼 둠(원음 그대로)
+    var replayGainMode: ReplayGain.Mode = .off {
+        didSet { defaults.set(replayGainMode.rawValue, forKey: "replayGain"); applyGain(); changed() }
+    }
+    /// 출력 장치를 독점해 다른 앱 소리가 섞이지 않게 함
+    var exclusive = false {
+        didSet {
+            defaults.set(exclusive, forKey: "exclusive")
+            engine.exclusive = exclusive
+            engine.rebuildOutput()
+            changed()
+        }
+    }
+
+    /// 출력 장치를 바꿈. nil이면 시스템 기본 출력을 따라감
+    func setOutputDevice(_ uid: String?) {
+        guard uid != OutputDevice.selectedUID else { return }
+        // 앞 장치의 샘플레이트와 독점을 먼저 풀어 둠
+        OutputDevice.restoreOriginal()
+        OutputDevice.releaseHog()
+        OutputDevice.selectedUID = uid
+        engine.rebuildOutput()
+        showFlash("출력: \(OutputDevice.deviceName)", seconds: 2)
+    }
+
     var userPresets: [EQPreset] = [] { didSet { savePresets() } }
     /// AUTO가 켜져 있을 때 곡별로 불러올 EQ (파일 경로 → 프리셋)
     var autoPresets: [String: EQPreset] = [:] { didSet { savePresets() } }
@@ -79,6 +106,25 @@ final class PlayerController {
     private var artworkToken = 0
     /// 유튜브·라디오 주소를 확인하는 동안 true
     private(set) var isResolving = false
+    /// 지금 곡의 가사(없으면 nil)
+    private(set) var lyrics: Lyrics?
+    private var replayGain = ReplayGain.Values()
+    private var extrasToken = 0
+    /// 갭리스로 이어 붙인 다음 곡과, 이어 붙이기를 이미 시도한 곡
+    private var gaplessNext: (index: Int, id: UUID)?
+    private var gaplessTriedID: UUID?
+
+    // 취침 타이머
+    private(set) var sleepAt: Date?
+    private(set) var sleepAfterTrack = false
+    private var fadeStart: Date?
+
+    // Last.fm 기록용
+    private var listenID: UUID?
+    private var listenStart = Date()
+    private var listened: Double = 0
+    private var scrobbled = false
+    private var lastTick = Date()
 
     /// 잠깐 표시할 안내(탐색 위치, 볼륨 값, 오류)
     private(set) var flash: String?
@@ -92,6 +138,7 @@ final class PlayerController {
 
     private init() {
         engine.onFinish = { [weak self] in self?.trackFinished() }
+        engine.onAdvance = { [weak self] in self?.gaplessAdvanced() }
         engine.onError = { [weak self] msg in self?.showFlash(msg, seconds: 5) }
         engine.onStreamTitle = { [weak self] title in
             self?.streamTitle = title
@@ -101,6 +148,7 @@ final class PlayerController {
 
     func changed() {
         NotificationCenter.default.post(name: .soriChanged, object: nil)
+        NowPlaying.shared.refresh()
     }
 
     func showFlash(_ text: String, seconds: Double = 1.5) {
@@ -190,6 +238,13 @@ final class PlayerController {
     }
 
     private func trackFinished() {
+        if sleepAfterTrack {
+            cancelSleep()
+            showFlash("취침 타이머: 곡이 끝나 멈춤", seconds: 3)
+            engine.stop()
+            changed()
+            return
+        }
         if let i = playlist.nextIndex(shuffle: shuffle, repeat: repeatOn) {
             playIndex(i)
         } else {
@@ -200,7 +255,11 @@ final class PlayerController {
 
     func seek(to t: Double) {
         engine.seek(to: t)
+        // 탐색하면 이어 붙인 다음 곡이 풀리므로 다시 붙일 수 있게 함
+        gaplessNext = nil
+        gaplessTriedID = nil
         changed()
+        NowPlaying.shared.refresh(force: true)
     }
 
     func seek(by delta: Double) {
@@ -217,9 +276,7 @@ final class PlayerController {
         resolveToken += 1
         let token = resolveToken
         engine.stop()
-        artworkToken += 1
-        artwork = nil
-        if track.url.isFileURL { loadArtwork { Artwork.forFile(track.url) } }
+        trackStarting(track)
 
         if eqAuto, track.url.isFileURL, let p = autoPresets[track.url.path] { apply(p) }
 
@@ -227,8 +284,7 @@ final class PlayerController {
         if track.source == .file && !MetadataLoader.ffmpegOnly.contains(ext) {
             do {
                 try engine.loadFile(track.url)
-                let size = (try? FileManager.default.attributesOfItem(atPath: track.url.path)[.size] as? Int) ?? 0
-                setFormat(kbps: engine.duration > 0 ? Int(Double(size) * 8 / engine.duration / 1000) : 0)
+                setFileFormat(track.url)
                 if autoplay { engine.play() }
             } catch {
                 showFlash("열 수 없는 파일: \(track.url.lastPathComponent)", seconds: 3)
@@ -289,6 +345,149 @@ final class PlayerController {
                 }
                 self.changed()
             }
+        }
+    }
+
+    /// 새 곡을 열 때마다: 앨범 아트, 가사, 음량 평준화 값, Last.fm 기록 준비
+    private func trackStarting(_ track: Track) {
+        artworkToken += 1
+        artwork = nil
+        if track.url.isFileURL { loadArtwork { Artwork.forFile(track.url) } }
+        lyrics = nil
+        replayGain = ReplayGain.Values()
+        applyGain()
+        extrasToken += 1
+        let token = extrasToken
+        if track.url.isFileURL {
+            DispatchQueue.global(qos: .utility).async {
+                let info = TrackExtras.load(track.url)
+                DispatchQueue.main.async {
+                    guard token == self.extrasToken else { return }
+                    self.lyrics = info.lyrics
+                    self.replayGain = info.replayGain
+                    self.applyGain()
+                    self.changed()
+                }
+            }
+        }
+        gaplessNext = nil
+        gaplessTriedID = nil
+        listenID = track.id
+        listenStart = Date()
+        listened = 0
+        scrobbled = false
+        nowPlayingSent = false
+    }
+
+    private func applyGain() {
+        engine.setGain(ReplayGain.factor(replayGain, mode: replayGainMode))
+    }
+
+    private func setFileFormat(_ url: URL) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        setFormat(kbps: engine.duration > 0 ? Int(Double(size) * 8 / engine.duration / 1000) : 0)
+    }
+
+    // MARK: 갭리스
+
+    /// 곡이 끝나기 10초 전에 다음 곡을 엔진에 이어 붙임
+    private func prepareGapless() {
+        guard gapless, !sleepAfterTrack, isPlaying, let cur = currentTrack, cur.source == .file,
+              gaplessTriedID != cur.id, engine.duration > 0, engine.duration - currentTime < 10 else { return }
+        gaplessTriedID = cur.id
+        guard let i = playlist.nextIndex(shuffle: shuffle, repeat: repeatOn), i != playlist.currentIndex else { return }
+        let next = playlist.tracks[i]
+        guard next.source == .file, !MetadataLoader.ffmpegOnly.contains(next.url.pathExtension.lowercased()),
+              engine.queueNext(next.url) else { return }
+        gaplessNext = (i, next.id)
+    }
+
+    /// 이어 붙인 곡이 시작됨. 곡을 새로 열지 않고 표시만 바꿈
+    private func gaplessAdvanced() {
+        guard !sleepAfterTrack, let g = gaplessNext, let i = playlist.index(of: g.id) else {
+            // 취침 타이머가 "이 곡 끝나면"이거나 이어 붙인 곡을 목록에서 지웠으면 평소처럼 곡이 끝난 것으로 처리
+            engine.stop()
+            trackFinished()
+            return
+        }
+        let track = playlist.tracks[i]
+        playlist.currentIndex = i
+        streamTitle = nil
+        trackStarting(track)
+        if eqAuto, let p = autoPresets[track.url.path] { apply(p) }
+        setFileFormat(track.url)
+        changed()
+    }
+
+    // MARK: 주기 작업
+
+    /// 화면 타이머가 약 0.25초마다 부름
+    func tick() {
+        noteHealthyPlayback()
+        let now = Date()
+        let dt = min(1, now.timeIntervalSince(lastTick))
+        lastTick = now
+        prepareGapless()
+        trackListening(dt)
+        checkSleep(now)
+    }
+
+    // MARK: Last.fm
+
+    private var nowPlayingSent = false
+
+    private func trackListening(_ dt: Double) {
+        guard isPlaying, let t = currentTrack, t.id == listenID, t.source != .radio,
+              let artist = t.artist, !artist.isEmpty, let title = t.title, !title.isEmpty else { return }
+        if !nowPlayingSent {
+            nowPlayingSent = true
+            LastFM.nowPlaying(artist: artist, title: title, album: t.album, duration: duration)
+        }
+        listened += dt
+        if !scrobbled, Scrobble.shouldScrobble(duration: duration, played: listened) {
+            scrobbled = true
+            LastFM.scrobble(artist: artist, title: title, album: t.album, duration: duration, started: listenStart)
+        }
+    }
+
+    // MARK: 취침 타이머
+
+    func setSleep(minutes: Int?) {
+        cancelSleep()
+        if let m = minutes {
+            sleepAt = Date().addingTimeInterval(Double(m) * 60)
+            showFlash("취침 타이머: \(m)분 뒤 멈춤", seconds: 2)
+        }
+        changed()
+    }
+
+    func setSleepAfterTrack() {
+        cancelSleep()
+        sleepAfterTrack = true
+        showFlash("취침 타이머: 이 곡이 끝나면 멈춤", seconds: 2)
+        changed()
+    }
+
+    func cancelSleep() {
+        sleepAt = nil
+        sleepAfterTrack = false
+        fadeStart = nil
+        engine.setFade(1)
+    }
+
+    /// 정한 시각이 되면 8초 동안 소리를 줄인 뒤 일시정지하고 볼륨을 되돌림
+    private func checkSleep(_ now: Date) {
+        guard let at = sleepAt, now >= at else { return }
+        guard isPlaying else { cancelSleep(); changed(); return }
+        if fadeStart == nil { fadeStart = now }
+        let k = now.timeIntervalSince(fadeStart!) / 8
+        if k >= 1 {
+            engine.pause()
+            cancelSleep()
+            showFlash("취침 타이머: 멈춤", seconds: 3)
+            changed()
+        } else {
+            engine.setFade(1 - k)
         }
     }
 
@@ -435,6 +634,9 @@ final class PlayerController {
         if defaults.object(forKey: "visFalloff") != nil { visFalloff = defaults.double(forKey: "visFalloff") }
         if defaults.object(forKey: "matchDeviceRate") != nil { matchDeviceRate = defaults.bool(forKey: "matchDeviceRate") }
         engine.matchDeviceRate = matchDeviceRate
+        if defaults.object(forKey: "gapless") != nil { gapless = defaults.bool(forKey: "gapless") }
+        replayGainMode = ReplayGain.Mode(rawValue: defaults.string(forKey: "replayGain") ?? "") ?? .off
+        if defaults.bool(forKey: "exclusive") { exclusive = true }
         if let d = defaults.data(forKey: "userPresets"), let p = try? JSONDecoder().decode([EQPreset].self, from: d) {
             userPresets = p
         }
