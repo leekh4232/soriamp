@@ -505,7 +505,7 @@ final class PreferencesWindow: PanelController {
     private let ffmpegLabel = PanelController.label("", secondary: true)
 
     init() {
-        super.init(window: Self.makeWindow("환경설정", size: NSSize(width: 560, height: 580)))
+        super.init(window: Self.makeWindow("환경설정", size: NSSize(width: 560, height: 660)))
         key = "prefs"
         build()
     }
@@ -553,6 +553,10 @@ final class PreferencesWindow: PanelController {
             check("remaining", "남은 시간으로 표시", c.showRemaining),
             NSStackView(views: [Self.label("시각화 떨어지는 속도"), falloff]),
             NSBox.separator(),
+            Self.label("업데이트", bold: true),
+            check("appUpdate", "SoriAmp 새 버전 자동 확인 (권장)", AppUpdater.autoCheck,
+                  help: "하루 한 번 GitHub 릴리스를 확인하고, 새 버전이 있으면 설치할지 물어봄. 지금 버전 \(AppUpdater.currentVersion)"),
+            NSBox.separator(),
             Self.label("유튜브·라디오", bold: true),
             check("autoUpdate", "yt-dlp·deno 자동 업데이트 (권장)", ToolUpdater.autoUpdate,
                   help: "하루 한 번 GitHub에서 최신 버전을 받아 앱 지원 폴더에 둠. 유튜브 재생이 막히면 바로 확인함. 받은 파일은 체크섬이 맞을 때만 설치함"),
@@ -580,6 +584,7 @@ final class PreferencesWindow: PanelController {
         case "peaks": c.visPeaks = on
         case "remaining": c.showRemaining = on
         case "autoUpdate": ToolUpdater.autoUpdate = on
+        case "appUpdate": AppUpdater.autoCheck = on
         default: break
         }
         updateDevice()

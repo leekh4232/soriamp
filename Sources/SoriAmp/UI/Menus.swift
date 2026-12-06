@@ -288,6 +288,7 @@ enum Menus {
         }
         top("SoriAmp", [
             ActionItem("SoriAmp 정보") { showAbout() },
+            ActionItem("업데이트 확인…") { AppUpdater.check(userInitiated: true) },
             .separator(),
             ActionItem("환경설정…", key: ",") { PreferencesWindow.show() },
             .separator(),

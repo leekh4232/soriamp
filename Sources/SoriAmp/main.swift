@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingOpen = []
         }
         NSApp.activate(ignoringOtherApps: true)
+        AppUpdater.checkOnLaunch()
         // yt-dlp·deno를 하루 한 번 최신으로 맞춤
         ToolUpdater.checkOnLaunch { report in
             if !report.updated.isEmpty {

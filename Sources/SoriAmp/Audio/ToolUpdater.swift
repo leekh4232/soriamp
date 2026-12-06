@@ -72,7 +72,7 @@ enum ToolUpdater {
 
     // MARK: 설치
 
-    private struct Failure: LocalizedError {
+    struct Failure: LocalizedError {
         var errorDescription: String?
         init(_ s: String) { errorDescription = s }
     }
@@ -141,7 +141,7 @@ enum ToolUpdater {
 
     // MARK: 네트워크
 
-    private static func download(_ url: URL) throws -> Data {
+    static func download(_ url: URL) throws -> Data {
         var req = URLRequest(url: url, timeoutInterval: 300)
         req.setValue("SoriAmp/1.0", forHTTPHeaderField: "User-Agent")
         var result: Result<Data, Error> = .failure(Failure("내려받기 실패"))
@@ -160,7 +160,7 @@ enum ToolUpdater {
         return try result.get()
     }
 
-    private static func json(_ url: URL) throws -> [String: Any] {
+    static func json(_ url: URL) throws -> [String: Any] {
         guard let obj = try JSONSerialization.jsonObject(with: download(url)) as? [String: Any] else {
             throw Failure("릴리스 정보를 읽을 수 없음")
         }

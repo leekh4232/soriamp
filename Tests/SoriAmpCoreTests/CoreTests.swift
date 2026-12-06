@@ -220,3 +220,12 @@ private func tracks(_ n: Int) -> [Track] {
         #expect(Checksum.expected(in: sums, for: "없는파일") == nil)
     }
 }
+
+@Suite struct AppVersionTests {
+    @Test func comparesVersions() {
+        #expect(AppVersion.isNewer("v0.2.0", than: "0.1.9"))
+        #expect(AppVersion.isNewer("0.10.0", than: "0.9.9"))
+        #expect(!AppVersion.isNewer("v0.2", than: "0.2.0"))
+        #expect(!AppVersion.isNewer("0.1.0", than: "0.1.1"))
+    }
+}
