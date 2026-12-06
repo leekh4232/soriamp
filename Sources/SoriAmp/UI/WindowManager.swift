@@ -29,6 +29,8 @@ final class WindowManager: NSObject, NSWindowDelegate {
     private var resizeStartSize = CGSize.zero
 
     func setup() {
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
         let views: [WindowKind: BaseView] = [.main: MainView(), .eq: EQView(), .playlist: PlaylistView()]
         for k in WindowKind.allCases {
             let w = SkinWindow(kind: k, view: views[k]!)
@@ -326,7 +328,23 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     // MARK: NSWindowDelegate
 
-    func windowDidBecomeKey(_ notification: Notification) { redrawAll() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let key = notification.object as? SkinWindow { raiseTogether(keeping: key) }
+        redrawAll()
+    }
+
+    /// 다른 앱에 가려져 있다가 창 하나를 누르면 macOS는 그 창만 앞으로 가져오므로, 나머지 창도 함께 올림
+    /// 앱 활성화가 끝난 뒤라야 순서 변경이 먹혀서 다음 차례로 미룸. 누른 창은 맨 위에 둠
+    private func raiseTogether(keeping key: NSWindow?) {
+        DispatchQueue.main.async { [self] in
+            guard hiddenByMinimize.isEmpty, NSApp.isActive else { return }
+            let top = key ?? NSApp.keyWindow
+            for k in visibleKinds where windows[k] !== top { windows[k]?.orderFront(nil) }
+            top?.orderFront(nil)
+        }
+    }
+
+    @objc private func appDidBecomeActive() { raiseTogether(keeping: NSApp.keyWindow) }
     func windowDidResignKey(_ notification: Notification) { redrawAll() }
 
     func windowDidDeminiaturize(_ notification: Notification) {
