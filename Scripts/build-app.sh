@@ -7,8 +7,10 @@ cd "$(dirname "$0")/.."
 VERSION="${1:-0.1.0}"
 APP="build/SoriAmp.app"
 
-swift build -c release --arch arm64 --arch x86_64
-BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/SoriAmp"
+# 유니버설 빌드는 다른 빌드 시스템을 쓰므로 캐시를 따로 둠(같이 쓰면 swift test가 깨짐)
+UNI=(-c release --arch arm64 --arch x86_64 --scratch-path build/universal-cache)
+swift build "${UNI[@]}"
+BIN="$(swift build "${UNI[@]}" --show-bin-path)/SoriAmp"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

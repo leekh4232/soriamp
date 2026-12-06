@@ -13,7 +13,9 @@ enum Tools {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let dirs = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.pyenv/shims",
                     "\(home)/Library/Python/3.12/bin", "\(home)/Library/Python/3.13/bin", "/usr/bin"]
-        var found = dirs.map { "\($0)/\(name)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+        let candidates = dirs.map { "\($0)/\(name)" }.filter { FileManager.default.isExecutableFile(atPath: $0) }
+        // yt-dlp는 오래된 버전이면 유튜브를 열지 못하므로 여러 개가 깔려 있으면 가장 최신 것을 씀
+        var found = name == "yt-dlp" ? newestYtdlp(candidates) : candidates.first
         if found == nil {
             // 마지막 수단: 로그인 셸의 PATH로 찾음
             let r = run("/bin/zsh", ["-lc", "command -v \(name)"], timeout: 5)
@@ -26,6 +28,16 @@ enum Tools {
             lock.unlock()
         }
         return found
+    }
+
+    /// 버전 문자열(예: 2026.08.19)을 숫자 묶음으로 비교해 가장 새 것을 고름
+    private static func newestYtdlp(_ paths: [String]) -> String? {
+        guard paths.count > 1 else { return paths.first }
+        func version(_ p: String) -> [Int] {
+            let out = String(decoding: run(p, ["--version"], timeout: 15).stdout, as: UTF8.self)
+            return out.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".").map { Int($0) ?? 0 }
+        }
+        return paths.map { ($0, version($0)) }.max { $0.1.lexicographicallyPrecedes($1.1) }?.0
     }
 
     struct Result {
