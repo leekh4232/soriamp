@@ -61,20 +61,51 @@ final class PlaylistView: BaseView {
         }
     }
 
-    /// 폴더로 넣은 앨범 앞에는 제목 줄을 끼움. 앨범 없이 넣은 곡은 제목 줄 없이 그대로 보임
+    /// 접어 둔 앨범(폴더 경로). 앱을 다시 켜도 유지함
+    private var collapsed: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "collapsedAlbums") ?? []) {
+        didSet { UserDefaults.standard.set(Array(collapsed), forKey: "collapsedAlbums") }
+    }
+
+    /// 폴더로 넣은 앨범 앞에는 제목 줄을 끼움. 접은 앨범은 곡을 숨김. 앨범 없이 넣은 곡은 제목 줄 없이 그대로 보임
     private var rows: [Row] {
         var out: [Row] = []
         out.reserveCapacity(playlist.count + 8)
         for r in playlist.albums {
-            if playlist.tracks[r.lowerBound].group != nil { out.append(.album(r)) }
+            if let g = playlist.tracks[r.lowerBound].group {
+                out.append(.album(r))
+                if collapsed.contains(g) { continue }
+            }
             out += r.map { .track($0) }
         }
         return out
     }
 
+    /// 곡이 있는 화면 줄. 접은 앨범 안의 곡이면 그 앨범 줄
     private func displayRow(ofTrack i: Int) -> Int {
-        rows.firstIndex { if case .track(i) = $0 { return true } else { return false } } ?? i
+        let all = rows
+        return all.firstIndex {
+            switch $0 {
+            case .track(let t): return t == i
+            case .album(let r): return r.contains(i) && collapsed.contains(playlist.tracks[i].group ?? "")
+            }
+        } ?? 0
     }
+
+    private func toggleCollapse(_ r: Range<Int>) {
+        guard let g = playlist.tracks[r.lowerBound].group else { return }
+        if collapsed.contains(g) { collapsed.remove(g) } else { collapsed.insert(g) }
+        clampScroll()
+    }
+
+    private func setAllCollapsed(_ on: Bool) {
+        collapsed = on ? Set(playlist.tracks.compactMap(\.group)) : []
+        clampScroll()
+    }
+
+    /// 앨범 줄의 접기 표시(▾·▸)를 누르는 자리
+    private let disclosureW: CGFloat = 11
+    /// 앨범 안 곡의 들여쓰기
+    private let indent: CGFloat = 7
 
     private var visibleRows: Int { max(1, Int(listRect.height / rowH)) }
     private var maxScroll: CGFloat { CGFloat(max(0, rows.count - visibleRows)) }
@@ -108,6 +139,8 @@ final class PlaylistView: BaseView {
                         let t = c.playlist.selectedIndices.first.map { c.playlist.tracks[$0] } ?? c.currentTrack
                         FileInfoPanel.show(for: t)
                     },
+                    MenuItem(title: "앨범 모두 펼치기") { self.setAllCollapsed(false) },
+                    MenuItem(title: "앨범 모두 접기") { self.setAllCollapsed(true) },
                     MenuItem(title: "무작위 섞기") { c.playlist.randomize() },
                     MenuItem(title: "순서 뒤집기") { c.playlist.reverse() },
                     MenuItem(title: "경로순 정렬") { c.playlist.sortByPath() },
@@ -173,14 +206,17 @@ final class PlaylistView: BaseView {
                 }
                 let track = playlist.tracks[i]
                 if playlist.isSelected(i) { Draw.fill(row, t.listSelected.ns) }
+                // 앨범 안의 곡은 앨범 줄보다 안쪽에서 시작함
+                let ind: CGFloat = track.group != nil ? indent : 0
                 let color = (i == current ? t.listCurrent : t.listText).ns
                 let dur = track.source == .radio ? "∞" : track.duration.map { TimeFormat.short($0) } ?? ""
                 let durW = Draw.textWidth(dur, size: fontSize, mono: true) + 3
-                Draw.text("\(i + 1).", in: CGRect(x: row.minX + 1, y: y, width: numW, height: rowH), size: fontSize,
+                Draw.text("\(i + 1).", in: CGRect(x: row.minX + 1 + ind, y: y, width: numW, height: rowH), size: fontSize,
                           color: color, align: .right, mono: true)
                 var title = track.displayTitle
                 if track.source == .youtube { title = "▶︎ " + title }
-                Draw.text(title, in: CGRect(x: row.minX + numW + 4, y: y, width: row.width - numW - durW - 6, height: rowH),
+                Draw.text(title, in: CGRect(x: row.minX + numW + 4 + ind, y: y, width: row.width - numW - durW - 6 - ind,
+                                            height: rowH),
                           size: fontSize, color: color, weight: i == current ? .semibold : .regular)
                 Draw.text(dur, in: CGRect(x: row.maxX - durW - 1, y: y, width: durW, height: rowH), size: fontSize,
                           color: color, align: .right, mono: true)
@@ -202,7 +238,8 @@ final class PlaylistView: BaseView {
         let total = tracks.reduce(0) { $0 + ($1.duration ?? 0) }
         let info = "\(tracks.count)곡" + (total > 0 ? " · \(TimeFormat.long(total))" : "")
         let infoW = Draw.textWidth(info, size: fontSize, mono: true) + 3
-        Draw.text("▾ " + (tracks.first?.groupName ?? ""),
+        let folded = collapsed.contains(tracks.first?.group ?? "")
+        Draw.text((folded ? "▸ " : "▾ ") + (tracks.first?.groupName ?? ""),
                   in: CGRect(x: row.minX + 3, y: row.minY, width: row.width - infoW - 8, height: rowH),
                   size: fontSize, color: color, weight: .bold)
         Draw.text(info, in: CGRect(x: row.maxX - infoW - 1, y: row.minY, width: infoW, height: rowH), size: fontSize,
@@ -345,6 +382,12 @@ final class PlaylistView: BaseView {
             return true
         }
         if case .album(let range) = hit {
+            // 왼쪽 ▾·▸ 자리를 누르면 접거나 펼침
+            if p.x < listRect.minX + 1 + disclosureW {
+                toggleCollapse(range)
+                controller.changed()
+                return true
+            }
             // 앨범 줄: 누르면 앨범 곡을 모두 고르고(끌어서 앨범째 옮길 수 있음), 두 번 누르면 앨범을 처음부터 재생
             if e.clickCount == 2 {
                 controller.playIndex(playlist.firstOfAlbum(range, shuffle: controller.shuffle))
@@ -419,11 +462,11 @@ final class PlaylistView: BaseView {
         switch id {
         case "shade": WindowManager.shared.toggleShade(.playlist)
         case "close": WindowManager.shared.setVisible(.playlist, false)
-        case "prev": controller.previous()
+        case "prev": controller.transportButton(next: false, clickCount: e.clickCount)
         case "play": controller.play()
         case "pause": controller.pause()
         case "stop": controller.stop()
-        case "next": controller.next()
+        case "next": controller.transportButton(next: true, clickCount: e.clickCount)
         case "eject": Menus.openFiles(replace: true)
         default: break
         }
@@ -487,9 +530,12 @@ final class PlaylistView: BaseView {
             if e.modifierFlags.contains(.option) {
                 playlist.moveSelected(by: dir)
             } else {
+                // 보이는 곡 사이에서만 움직임(접은 앨범의 곡은 건너뜀)
+                let visible = rows.compactMap { row -> Int? in if case .track(let i) = row { return i } else { return nil } }
+                guard !visible.isEmpty else { return true }
                 let cur = playlist.selectedIndices.last ?? playlist.currentIndex ?? -1
-                let n = max(0, min(playlist.count - 1, cur + dir))
-                guard playlist.tracks.indices.contains(n) else { return true }
+                let pos = visible.firstIndex(of: cur) ?? (dir > 0 ? -1 : visible.count)
+                let n = visible[max(0, min(visible.count - 1, pos + dir))]
                 playlist.selection = [playlist.tracks[n].id]
                 anchor = n
                 let k = displayRow(ofTrack: n)

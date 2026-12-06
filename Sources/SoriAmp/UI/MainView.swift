@@ -446,11 +446,11 @@ final class MainView: BaseView {
     private func perform(_ id: String, _ e: NSEvent) {
         let wm = WindowManager.shared
         switch id {
-        case "prev": controller.previous()
+        case "prev": controller.transportButton(next: false, clickCount: e.clickCount)
         case "play": controller.play()
         case "pause": controller.pause()
         case "stop": controller.stop()
-        case "next": controller.next()
+        case "next": controller.transportButton(next: true, clickCount: e.clickCount)
         case "eject": Menus.openFiles(replace: true)
         case "eqbtn": wm.toggleVisible(.eq)
         case "plbtn": wm.toggleVisible(.playlist)

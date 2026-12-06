@@ -237,6 +237,20 @@ final class PlayerController {
         playIndex(i)
     }
 
+    /// 재생기의 이전·다음 버튼. 한 번 누르면 곡, 두 번 누르면 앨범을 넘김
+    /// 첫 누름에서 곧바로 곡을 넘겨 반응이 늦지 않게 하고, 두 번째 누름이 오면 첫 누름 전 곡을 기준으로 앨범을 넘김
+    private var trackBeforeClick: UUID?
+
+    func transportButton(next isNext: Bool, clickCount: Int) {
+        if clickCount >= 2 {
+            if let id = trackBeforeClick, playlist.index(of: id) != nil { playlist.currentID = id }
+            isNext ? nextAlbum() : previousAlbum()
+        } else {
+            trackBeforeClick = playlist.currentID
+            isNext ? next() : previous()
+        }
+    }
+
     /// 다음 앨범의 첫 곡으로. 앨범은 폴더로 넣은 곡들이 붙어 있는 묶음
     func nextAlbum() {
         guard let i = playlist.nextAlbumIndex(shuffle: shuffle, repeat: true) else { return }
