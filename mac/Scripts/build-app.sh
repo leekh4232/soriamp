@@ -15,7 +15,8 @@ BIN="$(swift build "${UNI[@]}" --show-bin-path)/SoriAmp"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/SoriAmp"
-cp -R Resources/Fonts "$APP/Contents/Resources/Fonts"
+# 글꼴은 Windows판과 함께 쓰려고 저장소 맨 위 Resources/Fonts에 둠
+cp -R ../Resources/Fonts "$APP/Contents/Resources/Fonts"
 
 # 아이콘
 ICONSET="build/AppIcon.iconset"

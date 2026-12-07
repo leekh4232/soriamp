@@ -1,0 +1,102 @@
+﻿# SoriAmp Windows 판 만들기. 사용법: powershell -ExecutionPolicy Bypass -File Scripts\build.ps1 [-Version 0.1.0] [-Zip] [-SkipTests]
+# 결과: build\SoriAmp\SoriAmp.exe 와 Fonts 폴더. -Zip 을 주면 build\SoriAmp-Windows-<버전>.zip 과 .sha256 도 만듦
+# .NET Framework 4.8(Windows 10·11에 기본 포함)을 쓰므로 런타임을 따로 넣지 않아 실행 파일이 작음
+param(
+    [string]$Version = "0.1.0",
+    [switch]$Zip,
+    [switch]$SkipTests
+)
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $PSScriptRoot          # windows 폴더
+$Repo = Split-Path -Parent $Root                  # 저장소 맨 위
+$Build = Join-Path $Root "build"
+$Out = Join-Path $Build "SoriAmp"
+
+# 최신 C# 컴파일러(Roslyn): Visual Studio 또는 Build Tools에 들어 있음
+function Find-Csc {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $found = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\Roslyn\csc.exe" | Select-Object -First 1
+        if ($found) { return $found }
+    }
+    $cmd = Get-Command csc.exe -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -notmatch "Microsoft.NET\\Framework") { return $cmd.Source }
+    throw "C# compiler (Roslyn csc.exe) not found. Install 'Visual Studio Build Tools' (winget install Microsoft.VisualStudio.2022.BuildTools)."
+}
+
+$csc = Find-Csc
+$fw = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
+$winmd = Join-Path $env:WINDIR "System32\WinMetadata"
+$common = @("-nologo", "-preferreduilang:en-US", "-langversion:latest", "-nowarn:1591,1587,649", "-optimize+", "-deterministic")
+
+function Invoke-Csc([string[]]$csArgs) {
+    & $csc @common @csArgs
+    if ($LASTEXITCODE -ne 0) { throw "compile failed" }
+}
+
+[void][IO.Directory]::CreateDirectory($Build)
+$core = Get-ChildItem -LiteralPath (Join-Path $Root "src\Core") -Recurse -Filter *.cs | ForEach-Object FullName
+$app = Get-ChildItem -LiteralPath (Join-Path $Root "src\App") -Recurse -Filter *.cs | ForEach-Object FullName
+
+# 1. 테스트
+if (-not $SkipTests) {
+    $tests = Join-Path $Build "tests.exe"
+    Invoke-Csc (@("-target:exe", "-out:$tests", "-r:System.Drawing.dll") + $core + (Join-Path $Root "tests\CoreTests.cs"))
+    & $tests
+    if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+}
+
+# 2. 버전 정보와 아이콘
+$parts = ($Version -split "[^0-9]+" | Where-Object { $_ -ne "" } | Select-Object -First 3)
+while ($parts.Count -lt 3) { $parts += "0" }
+$numeric = ($parts -join ".") + ".0"
+$versionFile = Join-Path $Build "Version.cs"
+@"
+using System.Reflection;
+[assembly: AssemblyTitle("SoriAmp")]
+[assembly: AssemblyProduct("SoriAmp")]
+[assembly: AssemblyDescription("SoriAmp music player")]
+[assembly: AssemblyCopyright("MIT License")]
+[assembly: AssemblyVersion("$numeric")]
+[assembly: AssemblyFileVersion("$numeric")]
+[assembly: AssemblyInformationalVersion("$Version")]
+"@ | Set-Content -Encoding UTF8 -LiteralPath $versionFile
+
+$iconTool = Join-Path $Build "make-icon.exe"
+$icon = Join-Path $Build "SoriAmp.ico"
+Invoke-Csc @("-target:exe", "-out:$iconTool", "-r:System.Drawing.dll", (Join-Path $PSScriptRoot "make-icon.cs"))
+& $iconTool $icon
+if ($LASTEXITCODE -ne 0) { throw "icon failed" }
+
+# 3. 앱
+if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
+[void][IO.Directory]::CreateDirectory($Out)
+$refs = @(
+    "System.Web.Extensions.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll", "System.Windows.Forms.dll",
+    "System.Drawing.dll", "System.Runtime.InteropServices.RuntimeInformation.dll", "System.Runtime.dll",
+    "System.Runtime.InteropServices.WindowsRuntime.dll"
+) | ForEach-Object { "-r:" + (Join-Path $fw $_) }
+$refs += @("Windows.Media.winmd", "Windows.Foundation.winmd", "Windows.Storage.winmd") | ForEach-Object { "-r:" + (Join-Path $winmd $_) }
+$exe = Join-Path $Out "SoriAmp.exe"
+$manifest = Join-Path $PSScriptRoot "app.manifest"
+Invoke-Csc (@("-target:winexe", "-out:$exe", "-win32icon:$icon", "-win32manifest:$manifest") + $refs + $core + $app + $versionFile)
+
+# 글꼴은 Mac 판과 함께 쓰려고 저장소 맨 위 Resources/Fonts에 둠
+Copy-Item -LiteralPath (Join-Path $Repo "Resources\Fonts") -Destination (Join-Path $Out "Fonts") -Recurse
+Copy-Item -LiteralPath (Join-Path $Repo "LICENSE") -Destination $Out -ErrorAction SilentlyContinue
+
+$size = [math]::Round((Get-Item -LiteralPath $exe).Length / 1KB)
+Write-Host "built $exe ($size KB)"
+
+# 4. 배포 압축과 체크섬(자동 업데이트가 이 두 파일을 씀)
+if ($Zip) {
+    $zipName = "SoriAmp-Windows-$Version.zip"
+    $zipPath = Join-Path $Build $zipName
+    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($Out, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$zipPath.sha256", "$hash  $zipName`n")
+    Write-Host "packed $zipPath"
+    Write-Host "$hash  $zipName"
+}

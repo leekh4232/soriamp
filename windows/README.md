@@ -1,0 +1,112 @@
+# SoriAmp Windows판
+
+Windows 10·11에서 돌아가는 SoriAmp입니다. macOS판과 기능이 같고, 기능 소개는 [저장소의 README](../README.md)에 있습니다.
+
+실행 파일은 300KB 남짓입니다. Windows에 기본으로 들어 있는 .NET Framework 4.8을 쓰기 때문에 런타임을 따로 설치하거나 함께 넣지 않습니다.
+
+## 설치
+
+### 앱 받기
+
+1. [릴리스 페이지](https://github.com/leekh4232/soriamp/releases/latest)에서 `SoriAmp-Windows-<버전>.zip`을 받아 풉니다.
+2. 풀린 `SoriAmp` 폴더를 원하는 곳(예: `C:\Users\<이름>\Apps\SoriAmp`)에 둡니다. `SoriAmp.exe`와 `Fonts` 폴더는 같은 폴더에 있어야 합니다.
+3. `SoriAmp.exe`를 실행합니다. 처음 열 때 SmartScreen이 "Windows의 PC 보호" 창을 띄우면 "추가 정보" → "실행"을 누릅니다.
+
+SoriAmp는 코드 서명 인증서를 쓰지 않아서 처음 한 번 이 과정이 필요합니다.
+
+설치 프로그램이 없는 포터블 판이라 폴더째 옮기거나 지우면 됩니다. 새 버전이 나오면 SoriAmp가 묻고, 허락하면 그 폴더의 파일을 새 버전으로 바꾼 뒤 다시 켭니다. 자동 업데이트가 제대로 되려면 `C:\Program Files`처럼 쓰기 권한이 없는 폴더는 피해 주십시오.
+
+### 필요한 도구
+
+유튜브와 라디오, ogg·opus 같은 형식을 재생하려면 ffmpeg가 있어야 합니다. 명령 프롬프트나 PowerShell에서 아래 명령으로 설치합니다.
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+- 설치한 뒤에는 SoriAmp를 다시 켭니다.
+- yt-dlp와 deno는 SoriAmp가 처음 켤 때 `%APPDATA%\SoriAmp\bin`에 알아서 받습니다.
+
+## 사용법
+
+### 단축키
+
+메뉴 막대가 없어서 모든 메뉴는 창을 오른쪽 클릭해 엽니다. 단축키는 어느 SoriAmp 창에서나 통합니다.
+
+| 키 | 동작 |
+| --- | --- |
+| `Z` `X` `C` `V` `B` | 이전 곡, 재생, 일시정지, 정지, 다음 곡 |
+| `Shift+Z` `Shift+B` | 이전 앨범, 다음 앨범 |
+| `Space` | 재생과 일시정지 |
+| `←` `→` | 5초 뒤로, 앞으로 |
+| `↑` `↓` | 볼륨 올리기, 내리기 |
+| `S` `R` | 셔플, 반복 |
+| `J` | 곡 찾아 이동 |
+| `L` 또는 `Ctrl+O` | 파일 열기 |
+| `Ctrl+Shift+O` | 폴더 열기 |
+| `Ctrl+L` | 파일 추가 |
+| `Ctrl+U` | 주소 열기(유튜브·라디오) |
+| `Ctrl+Shift+R` | 라디오 찾기 |
+| `Ctrl+S` | 재생목록 저장 |
+| `Ctrl+I` | 파일 정보 |
+| `Ctrl+Alt+E` `Ctrl+Alt+P` | 이퀄라이저 창, 재생목록 창 |
+| `Ctrl+Alt+L` | 가사 창 |
+| `Ctrl+=` `Ctrl+-` `Ctrl+0` | 크게, 작게, 기본 크기 |
+| `Ctrl+W` | 메인 창 접기 |
+| `Ctrl+A` | 항상 위에 (재생목록 창에서는 전체 선택) |
+| `Ctrl+,` | 환경설정 |
+
+### 지금 재생 중
+
+키보드의 재생·이전·다음 키와 Windows의 미디어 조작 창(볼륨을 바꿀 때 뜨는 창, 빠른 설정)에서 SoriAmp를 조작합니다. 곡 제목, 가수, 앨범 아트, 재생 위치가 함께 나옵니다.
+
+### 독점 모드
+
+환경설정 › 음질에서 독점 모드를 켜면 Windows 오디오 엔진(믹서·리샘플러)을 거치지 않고 장치로 바로 내보냅니다.
+
+- Windows 소리 설정 → 장치 속성 → 고급에서 "앱이 이 장치를 단독으로 제어하도록 허용"이 켜져 있어야 합니다.
+- 장치가 곡의 형식을 받지 못하면 SoriAmp가 이유를 보여 주고 공유 모드로 재생합니다.
+
+### Last.fm 연결
+
+Last.fm은 앱마다 API 키를 따로 받아야 해서 직접 만든 키를 넣어야 합니다.
+
+1. 환경설정의 Last.fm 탭에서 "API 키 만들기 페이지 열기"를 누르고 Last.fm에 로그인해 API 계정을 만듭니다. 이름과 설명만 적으면 되고 주소 칸은 비워 둬도 됩니다.
+2. 받은 API 키와 Shared secret을 넣고 "연결"을 누릅니다.
+3. 브라우저에 뜬 Last.fm 페이지에서 허용한 뒤 SoriAmp의 확인 창에서 확인을 누릅니다.
+
+비밀값과 로그인 정보는 Windows 자격 증명 관리자에 `SoriAmp:`로 시작하는 이름으로 저장합니다.
+
+### 다른 방법으로 열기
+
+- 탐색기에서 파일이나 폴더를 창에 끌어다 놓으면 재생목록에 들어갑니다.
+- 브라우저의 유튜브 주소를 창에 끌어다 놓아도 됩니다.
+- 음악 파일을 오른쪽 클릭해 "연결 프로그램"에서 SoriAmp를 고를 수 있습니다. 기본 앱은 바꾸지 않으며 환경설정 › 화면에서 등록을 끌 수 있습니다.
+- 명령 프롬프트에서는 `SoriAmp.exe <파일, 폴더 또는 주소>`로 바로 재생할 수 있습니다. SoriAmp가 이미 켜져 있으면 그 창에서 재생합니다.
+
+### 설정 위치
+
+설정, 마지막 재생목록, 내려받은 도구는 `%APPDATA%\SoriAmp`에 있습니다. 이 폴더를 지우면 처음 상태로 돌아갑니다.
+
+## 개발
+
+### 빌드
+
+Visual Studio 없이 Build Tools의 C# 컴파일러만으로 빌드합니다. NuGet 패키지는 쓰지 않습니다.
+
+```powershell
+winget install Microsoft.VisualStudio.2022.BuildTools   # 처음 한 번, "MSBuild 도구"를 함께 설치
+powershell -ExecutionPolicy Bypass -File windows\Scripts\build.ps1                  # 테스트 후 build\SoriAmp 만들기
+powershell -ExecutionPolicy Bypass -File windows\Scripts\build.ps1 -Version 0.2.0 -Zip   # 배포용 zip과 체크섬까지
+```
+
+- 결과는 `windows\build\SoriAmp\SoriAmp.exe`와 `Fonts` 폴더입니다.
+- `-SkipTests`를 주면 테스트를 건너뜁니다.
+- 앱 아이콘은 빌드할 때 `Scripts\make-icon.cs`가 코드로 그립니다.
+
+### 구조
+
+- `src/Core`: 재생목록, 파일 형식, EQ 프리셋, ID3 태그, 테마처럼 화면과 무관한 부분입니다. macOS판 `SoriAmpCore`를 옮긴 것이며 `tests/CoreTests.cs`가 이 부분을 시험합니다.
+- `src/App/Audio`: WASAPI 출력, Media Foundation 디코더, ffmpeg 스트림, yt-dlp 연동입니다.
+- `src/App/UI`: 화면입니다. 모든 요소를 코드로 그리고, Pretendard 글꼴은 GDI로 그립니다.
+- `src/App`: 재생 제어, 설정, Last.fm, 지금 재생 중(SMTC), 자동 업데이트, 프로그램 시작입니다.

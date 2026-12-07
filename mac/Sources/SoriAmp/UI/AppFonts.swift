@@ -11,6 +11,7 @@ enum AppFonts {
         registered = true
         let repoFonts = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()  // mac 폴더 밖, 두 플랫폼이 함께 쓰는 저장소의 Resources/Fonts
             .appendingPathComponent("Resources/Fonts")
         let dirs = [Bundle.main.resourceURL?.appendingPathComponent("Fonts"), repoFonts].compactMap { $0 }
         for dir in dirs {

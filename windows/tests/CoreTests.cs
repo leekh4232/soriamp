@@ -1,0 +1,726 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using SoriAmp.Core;
+
+namespace SoriAmp.Tests
+{
+    // 테스트 프레임워크 없이 도는 콘솔 테스트. Mac 판 CoreTests.swift를 옮기고 Windows 전용 부분을 더함
+    static class CoreTests
+    {
+        static int failed;
+        static int passed;
+
+        static int Main()
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            var tests = new (string Name, Action Run)[]
+            {
+                // PlaylistTests
+                ("다음곡_반복꺼짐이면_끝에서_멈춤", 다음곡_반복꺼짐이면_끝에서_멈춤),
+                ("셔플은_모든곡을_한번씩_재생", 셔플은_모든곡을_한번씩_재생),
+                ("정렬해도_현재곡과_선택이_유지됨", 정렬해도_현재곡과_선택이_유지됨),
+                ("선택한곡_옮기기는_목록끝을_넘지않음", 선택한곡_옮기기는_목록끝을_넘지않음),
+                ("크롭과_선택삭제", 크롭과_선택삭제),
+                // PlaylistFileTests
+                ("m3u_읽기_쓰기", m3u_읽기_쓰기),
+                ("pls_상대경로", pls_상대경로),
+                ("유튜브_주소_구분", 유튜브_주소_구분),
+                // EQTests
+                ("eqf_왕복", eqf_왕복),
+                ("헤드룸은_최대증폭만큼_낮춤", 헤드룸은_최대증폭만큼_낮춤),
+                // ID3Tests
+                ("태그쓰고_다시읽기_한글", 태그쓰고_다시읽기_한글),
+                ("앨범그림_프레임은_보존", 앨범그림_프레임은_보존),
+                ("v1_CP949_한글", v1_CP949_한글),
+                // SnapTests
+                ("가까운_가장자리에_붙음", 가까운_가장자리에_붙음),
+                ("붙어있는_창_묶음", 붙어있는_창_묶음),
+                // ThemeTests
+                ("내장테마_10개_시각화색_24개", 내장테마_10개_시각화색_24개),
+                ("pledit와_viscolor로_테마만들기", pledit와_viscolor로_테마만들기),
+                ("시간표시", 시간표시),
+                // SpectrumTests
+                ("사인파는_해당대역이_가장큼", 사인파는_해당대역이_가장큼),
+                // ChecksumTests, AppVersionTests
+                ("picksHashForNamedFile", picksHashForNamedFile),
+                ("comparesVersions", comparesVersions),
+                // LyricsTests
+                ("lrc_시간순_정렬과_정보태그_무시", lrc_시간순_정렬과_정보태그_무시),
+                ("lrc_offset은_가사를_앞당김", lrc_offset은_가사를_앞당김),
+                ("시간없는_가사는_일반가사", 시간없는_가사는_일반가사),
+                // ReplayGainTests
+                ("값_읽기", 값_읽기),
+                ("음량은_줄이기만_함", 음량은_줄이기만_함),
+                ("id3_TXXX와_USLT", id3_TXXX와_USLT),
+                // ScrobbleTests
+                ("기록_기준", 기록_기준),
+                ("서명은_format을_빼고_이름순", 서명은_format을_빼고_이름순),
+                // AlbumTests
+                ("붙어있는_같은앨범이_한구간", 붙어있는_같은앨범이_한구간),
+                ("셔플은_앨범안에서만_섞고_앨범순서대로", 셔플은_앨범안에서만_섞고_앨범순서대로),
+                ("다음_이전_앨범", 다음_이전_앨범),
+                ("m3u에_앨범이_저장됨", m3u에_앨범이_저장됨),
+                // Windows 전용
+                ("윈도우_경로_해석", 윈도우_경로_해석),
+                ("곡_종류와_파일이름", 곡_종류와_파일이름),
+                ("테마_JSON_왕복", 테마_JSON_왕복),
+                ("EQ_사전_왕복", EQ_사전_왕복),
+                ("앨범그림_읽기", 앨범그림_읽기),
+                ("무음은_모두_0", 무음은_모두_0),
+                ("재생목록_파일_쓰고_읽기", 재생목록_파일_쓰고_읽기),
+                ("유튜브_목록_JSON", 유튜브_목록_JSON),
+                ("파일_텍스트_인코딩", 파일_텍스트_인코딩),
+                ("탐색기_순서_정렬", 탐색기_순서_정렬),
+            };
+            foreach (var (name, run) in tests)
+            {
+                try
+                {
+                    run();
+                    passed++;
+                    Console.WriteLine("PASS " + name);
+                }
+                catch (Exception e)
+                {
+                    failed++;
+                    Console.WriteLine("FAIL " + name + ": " + e.Message);
+                }
+            }
+            Console.WriteLine($"{passed} passed, {failed} failed, {tests.Length} total");
+            return failed > 0 ? 1 : 0;
+        }
+
+        // 검사 도구
+
+        static void Check(bool ok, string what = "조건")
+        {
+            if (!ok) throw new Exception(what + " 실패");
+        }
+
+        static void Eq<T>(T expected, T actual, string what = "값")
+        {
+            if (!EqualityComparer<T>.Default.Equals(expected, actual))
+                throw new Exception($"{what}: 기대 {Show(expected)}, 실제 {Show(actual)}");
+        }
+
+        static void Seq<T>(IEnumerable<T> expected, IEnumerable<T> actual, string what = "목록")
+        {
+            if (!expected.SequenceEqual(actual))
+                throw new Exception($"{what}: 기대 [{string.Join(", ", expected.Select(Show))}], 실제 [{string.Join(", ", actual.Select(Show))}]");
+        }
+
+        static string Show<T>(T v) => v == null ? "null" : v.ToString();
+
+        static List<Track> MakeTracks(int n) =>
+            Enumerable.Range(0, n).Select(i => new Track($@"C:\music\{i}.mp3", title: "곡" + i, duration: 60)).ToList();
+
+        // PlaylistTests
+
+        static void 다음곡_반복꺼짐이면_끝에서_멈춤()
+        {
+            var p = new Playlist(MakeTracks(3));
+            p.CurrentIndex = 2;
+            Eq(null, p.NextIndex(false, false));
+            Eq(0, p.NextIndex(false, true));
+            p.CurrentIndex = 0;
+            Eq(2, p.PreviousIndex(false, true));
+        }
+
+        static void 셔플은_모든곡을_한번씩_재생()
+        {
+            var p = new Playlist(MakeTracks(10));
+            p.CurrentIndex = 0;
+            p.ResetShuffle();
+            var seen = new HashSet<int> { 0 };
+            while (p.NextIndex(true, false) is int i)
+            {
+                Check(!seen.Contains(i), "같은 곡 두 번");
+                seen.Add(i);
+                p.CurrentIndex = i;
+            }
+            Eq(10, seen.Count);
+        }
+
+        static void 정렬해도_현재곡과_선택이_유지됨()
+        {
+            var p = new Playlist(MakeTracks(5));
+            var current = p.Tracks[3].Id;
+            p.CurrentID = current;
+            p.Selection = new HashSet<Guid> { p.Tracks[1].Id };
+            p.Reverse();
+            Eq(current, p.CurrentTrack?.Id);
+            Seq(new[] { 3 }, p.SelectedIndices);
+        }
+
+        static void 선택한곡_옮기기는_목록끝을_넘지않음()
+        {
+            var p = new Playlist(MakeTracks(5));
+            p.Selection = new HashSet<Guid> { p.Tracks[0].Id, p.Tracks[1].Id };
+            var moved = p.MoveSelected(10);
+            Eq(3, moved);
+            Seq(new[] { "곡2", "곡3", "곡4", "곡0", "곡1" }, p.Tracks.Select(t => t.Title));
+        }
+
+        static void 크롭과_선택삭제()
+        {
+            var p = new Playlist(MakeTracks(4));
+            p.Selection = new HashSet<Guid> { p.Tracks[1].Id, p.Tracks[2].Id };
+            p.Crop();
+            Seq(new[] { "곡1", "곡2" }, p.Tracks.Select(t => t.Title));
+            p.Selection = new HashSet<Guid> { p.Tracks[0].Id };
+            p.RemoveSelected();
+            Seq(new[] { "곡2" }, p.Tracks.Select(t => t.Title));
+        }
+
+        // PlaylistFileTests
+
+        static void m3u_읽기_쓰기()
+        {
+            var original = new[]
+            {
+                new Track(@"C:\a\노래.mp3", title: "노래", duration: 125),
+                new Track("https://ice1.somafm.com/groovesalad-128-mp3", title: "라디오"),
+            };
+            var text = PlaylistFile.Serialize(original, PlaylistFormat.M3u);
+            var parsed = PlaylistFile.Parse(text, @"C:\", PlaylistFormat.M3u);
+            Seq(original.Select(t => t.Location), parsed.Select(t => t.Location));
+            Eq(125.0, parsed[0].Duration);
+            Eq(TrackSource.Radio, parsed[1].Source);
+        }
+
+        static void pls_상대경로()
+        {
+            var text = "[playlist]\nFile1=sub\\b.mp3\nTitle1=비\nLength1=30\nFile2=http://x.com/stream\nNumberOfEntries=2\n";
+            var parsed = PlaylistFile.Parse(text, @"C:\music", PlaylistFormat.Pls);
+            Eq(2, parsed.Count);
+            Eq(@"C:\music\sub\b.mp3", parsed[0].Location);
+            Eq("비", parsed[0].Title);
+            Eq(30.0, parsed[0].Duration);
+            Eq("http://x.com/stream", parsed[1].Location);
+        }
+
+        static void 유튜브_주소_구분()
+        {
+            Check(YouTube.IsYouTubeURL("https://youtu.be/abc"), "youtu.be");
+            Check(YouTube.IsPlaylistURL("https://www.youtube.com/playlist?list=PL1"), "재생목록");
+            Check(!YouTube.IsPlaylistURL("https://www.youtube.com/watch?v=a&list=PL1"), "영상+목록");
+            Eq(TrackSource.YouTube, new Track("https://music.youtube.com/watch?v=a").Source);
+        }
+
+        // EQTests
+
+        static void eqf_왕복()
+        {
+            var p = new EQPreset("테스트", -3.8, new double[] { 12, -12, 0, 3.8, 0, 0, 0, 0, 0, 0 });
+            var back = EQFFile.Parse(EQFFile.Serialize(new[] { p }));
+            Eq(1, back.Count);
+            Eq("테스트", back[0].Name);
+            Check(Math.Abs(back[0].Bands[0] - 12) < 0.01, "밴드0");
+            Check(Math.Abs(back[0].Bands[1] + 12) < 0.01, "밴드1");
+            Check(Math.Abs(back[0].Preamp + 3.8) < 0.4, "프리앰프");
+        }
+
+        static void 헤드룸은_최대증폭만큼_낮춤()
+        {
+            Eq(-6.0, new EQPreset("", bands: new double[] { 3, 6, -2 }).HeadroomPreamp);
+            Eq(0.0, EQPreset.Flat.HeadroomPreamp);
+        }
+
+        // ID3Tests
+
+        static string TempMP3(byte[] bytes)
+        {
+            var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString() + ".mp3");
+            File.WriteAllBytes(path, bytes);
+            return path;
+        }
+
+        static void 태그쓰고_다시읽기_한글()
+        {
+            var audio = new byte[] { 0xFF, 0xFB, 0x90, 0x00 }.Concat(Enumerable.Repeat((byte)0x11, 400)).ToArray();
+            var path = TempMP3(audio);
+            try
+            {
+                var info = new TagInfo { Title = "소리 테스트", Artist = "아티스트", Album = "앨범", Year = "2001", Comment = "메모", Track = "7" };
+                ID3.Write(info, path);
+                var back = ID3.Read(path);
+                Eq("소리 테스트", back?.Title);
+                Eq("아티스트", back?.Artist);
+                Eq("메모", back?.Comment);
+                Eq("7", back?.Track);
+                // 오디오 데이터는 그대로 남아야 함
+                var data = File.ReadAllBytes(path);
+                Seq(audio, data.Skip(data.Length - audio.Length));
+            }
+            finally { File.Delete(path); }
+        }
+
+        // APIC 프레임 하나만 있는 2.3 태그
+        static readonly byte[] Apic = { 0, 0x69, 0x6D, 0x61, 0x67, 0x65, 0x2F, 0x6A, 0x70, 0x67, 0, 3, 0, 1, 2, 3 };
+
+        static byte[] ApicTag()
+        {
+            var frame = Encoding.ASCII.GetBytes("APIC").Concat(ID3.ToBE32(Apic.Length)).Concat(new byte[] { 0, 0 }).Concat(Apic)
+                .Concat(new byte[10]).ToArray();
+            return new byte[] { 0x49, 0x44, 0x33, 3, 0, 0 }.Concat(ID3.ToSyncsafe(frame.Length)).Concat(frame).ToArray();
+        }
+
+        static void 앨범그림_프레임은_보존()
+        {
+            var path = TempMP3(ApicTag().Concat(new byte[] { 0xFF, 0xFB, 0x90, 0x00 }).ToArray());
+            try
+            {
+                ID3.Write(new TagInfo { Title = "새 제목" }, path);
+                var parsed = ID3.ReadV2(File.ReadAllBytes(path));
+                Check(parsed?.Frames.Any(f => f.Id == "APIC" && f.Content.SequenceEqual(Apic)) == true, "APIC 보존");
+                Eq("새 제목", parsed?.Info.Title);
+            }
+            finally { File.Delete(path); }
+        }
+
+        static void v1_CP949_한글()
+        {
+            var v1 = new byte[128];
+            v1[0] = 0x54; v1[1] = 0x41; v1[2] = 0x47;
+            var name = TextDecoding.Cp949.GetBytes("가요");
+            for (int i = 0; i < name.Length; i++) v1[3 + i] = name[i];
+            v1[127] = 13;
+            var info = ID3.ReadV1(v1);
+            Eq("가요", info?.Title);
+            Eq("Pop", info?.Genre);
+        }
+
+        // SnapTests
+
+        static void 가까운_가장자리에_붙음()
+        {
+            var target = new RectangleF(0, 0, 100, 50);
+            var moving = new RectangleF(105, 3, 100, 50);
+            var d = Snap.Offset(moving, new[] { target }, new RectangleF[0], 10);
+            Eq(-5f, d.Width);
+            Eq(-3f, d.Height);
+        }
+
+        static void 붙어있는_창_묶음()
+        {
+            var rects = new[]
+            {
+                new RectangleF(0, 100, 100, 50),
+                new RectangleF(0, 50, 100, 50),
+                new RectangleF(0, 0, 100, 50),
+                new RectangleF(500, 0, 100, 50),
+            };
+            Check(Snap.Connected(0, rects).SetEquals(new[] { 0, 1, 2 }), "묶음");
+        }
+
+        // ThemeTests
+
+        static void 내장테마_10개_시각화색_24개()
+        {
+            Eq(10, Theme.BuiltIns.Count);
+            Check(Theme.BuiltIns.All(t => t.Vis.Length == 24), "24색");
+        }
+
+        static void pledit와_viscolor로_테마만들기()
+        {
+            var pledit = "[Text]\nNormal=#112233\nCurrent=#FFFFFF\nNormalBG=#000000\nSelectedBG=#0000C6\n";
+            var vis = "1,2,3, // a\n4,5,6\n";
+            var t = WinampSkinColors.Theme("x", Theme.Base291, pledit, vis);
+            Eq(RGB.ParseHex("#112233"), (RGB?)t.ListText);
+            Eq(24, t.Vis.Length);
+            Eq(RGB.FromBytes(4, 5, 6), t.Vis[1]);
+            Eq(Theme.Base291.Vis[2], t.Vis[2]);
+            // 원본 내장 테마는 바뀌지 않아야 함
+            Eq("베이스 2.91", Theme.Base291.Name);
+        }
+
+        static void 시간표시()
+        {
+            Eq("2:05", TimeFormat.Short(125));
+            Eq("1:02:05", TimeFormat.Long(3725));
+            Eq("01:05", TimeFormat.Clock(65));
+        }
+
+        // SpectrumTests
+
+        static float[] Sine(double hz, double sr, int n = 1024) =>
+            Enumerable.Range(0, n).Select(i => (float)Math.Sin(2 * Math.PI * hz * i / sr) * 0.5f).ToArray();
+
+        static void 사인파는_해당대역이_가장큼()
+        {
+            double sr = 44100;
+            var bands = new SpectrumAnalyzer().Bands(Sine(1000, sr), 19, sr);
+            int peak = Enumerable.Range(0, bands.Length).Aggregate((a, b) => bands[b] > bands[a] ? b : a);
+            double f0 = 50 * Math.Pow(16000.0 / 50, peak / 19.0);
+            double f1 = 50 * Math.Pow(16000.0 / 50, (peak + 1) / 19.0);
+            Check(f0 <= 1100 && f1 >= 900, $"최고 대역 {f0:0}~{f1:0}Hz");
+        }
+
+        // ChecksumTests
+
+        static void picksHashForNamedFile()
+        {
+            string a = new string('a', 64), b = new string('B', 64);
+            var sums = $"{a}  yt-dlp\n{b}  yt-dlp_macos\n";
+            Eq(b.ToLowerInvariant(), Checksum.Expected(sums, "yt-dlp_macos"));
+            Eq(a, Checksum.Expected($"{a} *deno.zip", "deno.zip"));
+            Eq(null, Checksum.Expected(sums, "없는파일"));
+            // Windows용 deno 체크섬: PowerShell Get-FileHash 목록 형식
+            string listed = "\r\nAlgorithm : SHA256\r\nHash      : " + b + "\r\nPath      : C:\\a\\deno\\target\\release\\deno-x86_64-pc-windows-msvc.zip\r\n\r\n";
+            Eq(b.ToLowerInvariant(), Checksum.Expected(listed, "deno-x86_64-pc-windows-msvc.zip"));
+            Eq(null, Checksum.Expected(listed, "deno.zip"));
+        }
+
+        // AppVersionTests
+
+        static void comparesVersions()
+        {
+            Check(AppVersion.IsNewer("v0.2.0", "0.1.9"), "0.2.0 > 0.1.9");
+            Check(AppVersion.IsNewer("0.10.0", "0.9.9"), "0.10.0 > 0.9.9");
+            Check(!AppVersion.IsNewer("v0.2", "0.2.0"), "0.2 == 0.2.0");
+            Check(!AppVersion.IsNewer("0.1.0", "0.1.1"), "0.1.0 < 0.1.1");
+        }
+
+        // LyricsTests
+
+        static void lrc_시간순_정렬과_정보태그_무시()
+        {
+            var text = "[ar:가수]\n[ti:제목]\n[00:12.50]둘째 줄\n[00:01.00][00:20]반복 줄\n[01:02:30]셋째 줄";
+            var l = Lyrics.Parse(text);
+            Check(l.IsSynced, "동기 가사");
+            Seq(new[] { "반복 줄", "둘째 줄", "반복 줄", "셋째 줄" }, l.Lines.Select(x => x.Text));
+            Seq(new[] { 1, 12.5, 20, 62.3 }, l.Lines.Select(x => x.Time ?? -1));
+            Eq(null, l.IndexAt(0.5));
+            Eq(1, l.IndexAt(13));
+            Eq(3, l.IndexAt(999));
+        }
+
+        static void lrc_offset은_가사를_앞당김()
+        {
+            var l = Lyrics.Parse("[offset:500]\n[00:10.00]가");
+            Eq(9.5, l.Lines.FirstOrDefault()?.Time);
+        }
+
+        static void 시간없는_가사는_일반가사()
+        {
+            var l = Lyrics.Parse("\n첫 줄\n\n둘째 줄\n");
+            Check(!l.IsSynced, "일반 가사");
+            Seq(new[] { "첫 줄", "", "둘째 줄" }, l.Lines.Select(x => x.Text));
+            Eq(null, l.IndexAt(5));
+        }
+
+        // ReplayGainTests
+
+        static void 값_읽기()
+        {
+            Eq(-6.54, ReplayGain.ParseGain("-6.54 dB"));
+            Eq(1.2, ReplayGain.ParseGain("+1.20 dB"));
+            Eq(-3.5, ReplayGain.ParseGain("\u22123,5 dB"));
+            Eq(null, ReplayGain.ParseGain("없음"));
+            var v = ReplayGain.Values(new Dictionary<string, string> { ["REPLAYGAIN_TRACK_GAIN"] = "-6 dB", ["replaygain_album_gain"] = "-4 dB" });
+            Eq(new ReplayGainValues(-6, -4), v);
+            Eq("album", ReplayGainMode.Album.ToKey());
+            Eq(ReplayGainMode.Track, ReplayGain.FromKey("track"));
+            Eq(null, ReplayGain.FromKey("이상한값"));
+        }
+
+        static void 음량은_줄이기만_함()
+        {
+            var v = new ReplayGainValues(-6.0206, 3);
+            Check(Math.Abs(ReplayGain.Factor(v, ReplayGainMode.Track) - 0.5) < 0.001, "곡");
+            Eq(1.0, ReplayGain.Factor(v, ReplayGainMode.Album));
+            Eq(1.0, ReplayGain.Factor(v, ReplayGainMode.Off));
+            Check(Math.Abs(ReplayGain.Factor(new ReplayGainValues(-6.0206), ReplayGainMode.Album) - 0.5) < 0.001, "앨범 없음");
+        }
+
+        static void id3_TXXX와_USLT()
+        {
+            ID3.RawFrame Frame(string id, byte[] body) => new ID3.RawFrame(id, new byte[] { 0, 0 }, body);
+            var utf8 = new UTF8Encoding(false);
+            var txxx = Frame("TXXX", new byte[] { 3 }.Concat(utf8.GetBytes("REPLAYGAIN_TRACK_GAIN")).Concat(new byte[] { 0 }).Concat(utf8.GetBytes("-7.10 dB")).ToArray());
+            var uslt = Frame("USLT", new byte[] { 3 }.Concat(utf8.GetBytes("kor")).Concat(new byte[] { 0 }).Concat(utf8.GetBytes("[00:01.00]안녕\n")).ToArray());
+            var e = ID3.Extras(new[] { txxx, uslt });
+            Eq("-7.10 dB", e.UserText.TryGetValue("REPLAYGAIN_TRACK_GAIN", out var g) ? g : null);
+            Eq("[00:01.00]안녕", e.Lyrics);
+        }
+
+        // ScrobbleTests
+
+        static void 기록_기준()
+        {
+            Eq(null, Scrobble.Threshold(30));
+            Eq(100.0, Scrobble.Threshold(200));
+            Eq(240.0, Scrobble.Threshold(1000));
+            Check(Scrobble.ShouldScrobble(200, 100), "100초");
+            Check(!Scrobble.ShouldScrobble(200, 99), "99초");
+        }
+
+        static void 서명은_format을_빼고_이름순()
+        {
+            // md5("api_keyxxmethodauth.getTokensecret")
+            var sig = Scrobble.Signature(new Dictionary<string, string> { ["method"] = "auth.getToken", ["api_key"] = "xx", ["format"] = "json" }, "secret");
+            Eq("8b6693a590f6bfb08f0cdd6c71fedef3", sig);
+            Eq(sig, Scrobble.Signature(new Dictionary<string, string> { ["api_key"] = "xx", ["method"] = "auth.getToken" }, "secret"));
+            Eq("a=1%262&b=%EA%B0%80%20%EB%82%98", Scrobble.FormBody(new Dictionary<string, string> { ["b"] = "가 나", ["a"] = "1&2" }));
+        }
+
+        // AlbumTests
+
+        // 앨범 A 3곡, 앨범 없는 곡 1, 앨범 B 2곡
+        static Playlist AlbumList()
+        {
+            var a = Enumerable.Range(0, 3).Select(i => new Track($@"C:\m\A\{i}.mp3", group: @"C:\m\A"));
+            var loose = new[] { new Track(@"C:\m\x.mp3") };
+            var b = Enumerable.Range(0, 2).Select(i => new Track($@"C:\m\B\{i}.mp3", group: @"C:\m\B"));
+            return new Playlist(a.Concat(loose).Concat(b));
+        }
+
+        static void 붙어있는_같은앨범이_한구간()
+        {
+            Seq(new[] { (0, 3), (3, 4), (4, 6) }, AlbumList().Albums);
+            Eq("A", AlbumList().Tracks[0].GroupName);
+        }
+
+        static void 셔플은_앨범안에서만_섞고_앨범순서대로()
+        {
+            for (int k = 0; k < 20; k++)
+            {
+                var p = AlbumList();
+                p.CurrentIndex = 0;
+                var order = new List<int> { 0 };
+                while (p.NextIndex(true, false) is int n)
+                {
+                    order.Add(n);
+                    p.CurrentIndex = n;
+                }
+                Eq(6, order.Count);
+                Check(new HashSet<int>(order.Take(3)).SetEquals(new[] { 0, 1, 2 }), "앨범 A");
+                Eq(3, order[3]);
+                Check(new HashSet<int>(order.Skip(4)).SetEquals(new[] { 4, 5 }), "앨범 B");
+            }
+        }
+
+        static void 다음_이전_앨범()
+        {
+            var p = AlbumList();
+            p.CurrentIndex = 1;
+            Eq(3, p.NextAlbumIndex(false, false));
+            p.CurrentIndex = 5;
+            Eq(null, p.NextAlbumIndex(false, false));
+            Eq(0, p.NextAlbumIndex(false, true));
+            Eq(3, p.PreviousAlbumIndex(false, false));
+            p.CurrentIndex = 0;
+            Eq(4, p.PreviousAlbumIndex(false, true));
+            Eq(3, p.NextAlbumIndex(true, false));
+            p.CurrentIndex = 3;
+            Check(new[] { 4, 5 }.Contains(p.NextAlbumIndex(true, false) ?? -1), "셔플 다음 앨범");
+        }
+
+        static void m3u에_앨범이_저장됨()
+        {
+            var text = PlaylistFile.Serialize(AlbumList().Tracks, PlaylistFormat.M3u);
+            var back = PlaylistFile.Parse(text, @"C:\", PlaylistFormat.M3u);
+            Seq(new[] { @"C:\m\A", @"C:\m\A", @"C:\m\A", null, @"C:\m\B", @"C:\m\B" }, back.Select(t => t.Group));
+        }
+
+        // Windows 전용
+
+        static void 윈도우_경로_해석()
+        {
+            const string b = @"C:\music\list";
+            Eq(@"D:\곡\a.mp3", PlaylistFile.Resolve(@"D:\곡\a.mp3", b));
+            Eq(@"D:\곡\a.mp3", PlaylistFile.Resolve("D:/곡/a.mp3", b));
+            Eq(@"\\server\share\a.mp3", PlaylistFile.Resolve(@"\\server\share\a.mp3", b));
+            Eq(@"C:\music\a b.mp3", PlaylistFile.Resolve("file:///C:/music/a%20b.mp3", b));
+            Eq(@"C:\music\x.mp3", PlaylistFile.Resolve(@"..\x.mp3", b));
+            Eq(@"C:\music\x.mp3", PlaylistFile.Resolve("../x.mp3", b));
+            Eq(@"C:\music\list\sub\y.mp3", PlaylistFile.Resolve(@"sub\y.mp3", b));
+            Eq(@"C:\top\z.mp3", PlaylistFile.Resolve(@"\top\z.mp3", b));
+            Eq("/Users/me/Music/a.mp3", PlaylistFile.Resolve("/Users/me/Music/a.mp3", b));
+            Eq("HTTPS://x.com/a", PlaylistFile.Resolve("  HTTPS://x.com/a ", b));
+            Eq(null, PlaylistFile.Resolve("   ", b));
+            Eq(PlaylistFormat.Pls, PlaylistFormat.FromPath(@"C:\a\B.PLS"));
+            Eq(PlaylistFormat.M3u, PlaylistFormat.FromPath(@"C:\a\b.m3u8"));
+        }
+
+        static void 곡_종류와_파일이름()
+        {
+            var f = new Track(@"C:\음악\가수 - 노래.MP3");
+            Check(f.IsFile, "파일");
+            Eq(TrackSource.File, f.Source);
+            Eq("가수 - 노래", f.FileName);
+            Eq("mp3", f.Extension);
+            Eq("가수 - 노래", f.DisplayTitle);
+            var r = new Track("HTTP://radio.example.com/stream", title: "곡", artist: "가수");
+            Check(!r.IsFile, "인터넷");
+            Eq(TrackSource.Radio, r.Source);
+            Eq("", r.Extension);
+            Eq("HTTP://radio.example.com/stream", r.FileName);
+            Eq("가수 - 곡", r.DisplayTitle);
+            var c = f.Clone();
+            c.Title = "새 제목";
+            Eq(f.Id, c.Id);
+            Eq(null, f.Title);
+            var p = new Playlist(new[] { f });
+            p.Update(c);
+            Eq("새 제목", p.Tracks[0].Title);
+            Eq(null, new Track(@"C:\a.mp3").GroupName);
+            Eq("앨범", new Track(@"C:\a.mp3", group: @"C:\음악\앨범\").GroupName);
+        }
+
+        static void 테마_JSON_왕복()
+        {
+            foreach (var t in Theme.BuiltIns)
+            {
+                var json = t.ToJson();
+                var back = Theme.FromJson(json);
+                // displayDim처럼 섞어 만든 색은 #RRGGBB로 저장하면서 반올림되므로 JSON끼리 비교함
+                Eq(json, back.ToJson(), t.Name + " 왕복");
+                Check(back.Equals(Theme.FromJson(json)), t.Name + " 같음");
+            }
+            Check(Theme.Base291.ToJson().Contains("\"displayDim\":\"#003100\""), "displayDim 키와 값");
+            var custom = Theme.Bento.Clone();
+            custom.InspiredBy = null;
+            Check(!custom.ToJson().Contains("inspiredBy"), "nil 값은 적지 않음");
+            Eq(null, Theme.FromJson(custom.ToJson()).InspiredBy);
+            Check(Theme.Bento.InspiredBy != null, "Clone은 원본을 바꾸지 않음");
+            try { Theme.FromJson("{\"name\":\"x\"}"); throw new Exception("빠진 값을 받아들임"); }
+            catch (FormatException) { }
+        }
+
+        static void EQ_사전_왕복()
+        {
+            foreach (var p in EQPreset.BuiltIns)
+            {
+                var d = p.ToDict();
+                Check(EQPreset.FromDict(d).Equals(p), p.Name);
+            }
+            // JavaScriptSerializer는 정수를 int, 소수를 decimal로 돌려줌
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var text = json.Serialize(new EQPreset("한글", -2.5, new double[] { 1, 2.5 }).ToDict());
+            var back = EQPreset.FromDict((Dictionary<string, object>)json.DeserializeObject(text));
+            Eq("한글", back.Name);
+            Eq(-2.5, back.Preamp);
+            Seq(new double[] { 1, 2.5, 0, 0, 0, 0, 0, 0, 0, 0 }, back.Bands);
+            var copy = back.Clone();
+            copy.Bands[0] = 9;
+            Eq(1.0, back.Bands[0]);
+        }
+
+        static void 앨범그림_읽기()
+        {
+            var path = TempMP3(ApicTag().Concat(new byte[] { 0xFF, 0xFB, 0x90, 0x00 }).ToArray());
+            try
+            {
+                Seq(new byte[] { 1, 2, 3 }, ID3.Picture(path) ?? new byte[0]);
+            }
+            finally { File.Delete(path); }
+
+            // UTF-16 설명이 붙은 2.3 APIC, 2.2 PIC
+            var wide = new byte[] { 1 }.Concat(Encoding.ASCII.GetBytes("image/png")).Concat(new byte[] { 0, 3, 0xFF, 0xFE, 0x41, 0, 0, 0, 9, 8 }).ToArray();
+            Seq(new byte[] { 9, 8 }, ID3.PictureData(wide, false));
+            var pic = new byte[] { 0 }.Concat(Encoding.ASCII.GetBytes("JPG")).Concat(new byte[] { 3, 0x61, 0, 7 }).ToArray();
+            Seq(new byte[] { 7 }, ID3.PictureData(pic, true));
+
+            var none = TempMP3(new byte[] { 0xFF, 0xFB, 0x90, 0x00 });
+            try { Eq(null, ID3.Picture(none)); }
+            finally { File.Delete(none); }
+        }
+
+        static void 무음은_모두_0()
+        {
+            var a = new SpectrumAnalyzer();
+            Check(a.Bands(new float[1024], 19, 44100).All(x => x == 0), "무음 막대");
+            Check(a.Magnitudes(new float[1024]).All(x => x == 0), "무음 크기");
+            // 1kHz는 1024점 FFT에서 약 23.2번 칸. 같은 분석기를 다시 써도 결과가 같아야 함
+            var m1 = a.Magnitudes(Sine(1000, 44100));
+            var m2 = a.Magnitudes(Sine(1000, 44100));
+            int peak = Enumerable.Range(0, m1.Length).Aggregate((x, y) => m1[y] > m1[x] ? y : x);
+            Check(peak == 23, "1kHz 최고 칸 " + peak);
+            Seq(m1, m2);
+            // 직류 0.5: X_0 = 0.5 * 창의 합(N/2) → 2|X_0|/N = 0.5
+            var dc = a.Magnitudes(Enumerable.Repeat(0.5f, 1024).ToArray());
+            Check(Math.Abs(dc[0] - 0.5) < 1e-4, "직류 " + dc[0]);
+        }
+
+        static void 재생목록_파일_쓰고_읽기()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var list = new[]
+                {
+                    new Track(Path.Combine(dir, "가.mp3"), title: "가", duration: 61.4, group: dir),
+                    new Track("http://x.com/s", title: "라디오"),
+                };
+                foreach (var name in new[] { "a.m3u8", "a.pls" })
+                {
+                    var path = Path.Combine(dir, name);
+                    PlaylistFile.Write(list, path);
+                    var bytes = File.ReadAllBytes(path);
+                    Check(!(bytes[0] == 0xEF && bytes[1] == 0xBB), "BOM 없음");
+                    Check(!bytes.Contains((byte)'\r'), "\\n 줄바꿈");
+                    var back = PlaylistFile.Read(path);
+                    Seq(list.Select(t => t.Location), back.Select(t => t.Location), name);
+                    Eq(61.0, back[0].Duration);
+                }
+                // CP949로 저장된 옛 재생목록
+                var old = Path.Combine(dir, "old.m3u");
+                File.WriteAllBytes(old, TextDecoding.Cp949.GetBytes("#EXTINF:10,옛 노래\r\n노래.mp3\r\n"));
+                var o = PlaylistFile.Read(old);
+                Eq("옛 노래", o[0].Title);
+                Eq(Path.Combine(dir, "노래.mp3"), o[0].Location);
+                Eq(Path.GetFileName(dir), new Track("x", group: dir).GroupName);
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        static void 유튜브_목록_JSON()
+        {
+            var json = "{\"title\":\"목록\",\"entries\":[" +
+                "{\"id\":\"a1\",\"title\":\"첫 곡\",\"uploader\":\"올린이\",\"duration\":215}," +
+                "{\"id\":\"b2\",\"title\":\"[Private video]\"}," +
+                "{\"id\":\"c3\",\"title\":\"셋째\",\"channel\":\"채널\",\"duration\":61.5}," +
+                "{\"title\":\"id 없음\"}]}";
+            var (title, entries) = YouTube.ParseFlatPlaylist(json);
+            Eq("목록", title);
+            Eq(2, entries.Count);
+            Eq("https://www.youtube.com/watch?v=a1", entries[0].Location);
+            Eq("올린이", entries[0].Artist);
+            Eq(215.0, entries[0].Duration);
+            Eq("채널", entries[1].Artist);
+            Eq(61.5, entries[1].Duration);
+            Eq(TrackSource.YouTube, entries[1].Source);
+            var bad = YouTube.ParseFlatPlaylist("이건 JSON이 아님");
+            Eq(null, bad.Title);
+            Eq(0, bad.Entries.Count);
+        }
+
+        static void 파일_텍스트_인코딩()
+        {
+            Eq("가나", TextDecoding.DecodeFile(new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes("가나")).ToArray()));
+            Eq("가나", TextDecoding.DecodeFile(TextDecoding.Cp949.GetBytes("가나")));
+            // 끝의 0·공백을 먼저 지우고 그다음 첫 0에서 자름(Mac 판과 같은 순서)
+            Eq("가나", TextDecoding.DecodeLegacy(TextDecoding.Cp949.GetBytes("가나").Concat(new byte[] { 0x20, 0, 0x20, 0 }).ToArray()));
+            Eq("가나  ", TextDecoding.DecodeLegacy(TextDecoding.Cp949.GetBytes("가나  ").Concat(new byte[] { 0, 0x41 }).ToArray()));
+            Eq("é", TextDecoding.DecodeLegacy(new byte[] { 0xE9 }));
+            Eq("", TextDecoding.DecodeLegacy(new byte[] { 0, 0x20 }));
+        }
+
+        static void 탐색기_순서_정렬()
+        {
+            var p = new Playlist(new[] { @"C:\z\10.mp3", @"C:\y\2.mp3", @"C:\x\b.mp3", @"C:\w\A.mp3" }.Select(x => new Track(x)));
+            p.SortByFileName();
+            Seq(new[] { "2", "10", "A", "b" }, p.Tracks.Select(t => t.FileName));
+            p.SortByPath();
+            Seq(new[] { "A", "b", "2", "10" }, p.Tracks.Select(t => t.FileName));
+            p.SortByTitle();
+            Seq(new[] { "2", "10", "A", "b" }, p.Tracks.Select(t => t.DisplayTitle));
+        }
+    }
+}

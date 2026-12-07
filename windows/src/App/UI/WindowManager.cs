@@ -1,0 +1,327 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Windows.Forms;
+using SoriAmp.Core;
+
+namespace SoriAmp.UI
+{
+    /// 세 창의 위치·크기·배율·붙이기를 관리
+    /// 배율은 세 창이 함께 쓰므로 붙어 있는 창들의 모양이 항상 맞음
+    sealed class WindowManager
+    {
+        public static readonly WindowManager Shared = new WindowManager();
+
+        public const float MinScale = 1;
+        public const float MaxScale = 6;
+        /// 처음 실행할 때와 "기본 크기"의 배율
+        public const float DefaultScale = 1.75f;
+        static readonly WindowKind[] AllKinds = { WindowKind.Main, WindowKind.EQ, WindowKind.Playlist };
+
+        /// 사용자가 정한 배율
+        public float Scale { get; private set; } = 2;
+        /// 실제 픽셀 배율. Windows 화면 배율(100%·125%·150%…)을 곱함
+        public float PixelScale => Scale * dpi;
+        float dpi = 1;
+
+        public readonly Dictionary<WindowKind, SkinForm> Windows = new Dictionary<WindowKind, SkinForm>();
+        readonly HashSet<WindowKind> shaded = new HashSet<WindowKind>();
+        public SizeF PlaylistSize { get; private set; } = new SizeF(275, 203);
+        public bool AlwaysOnTop { get; private set; }
+        Timer timer;
+        int frameCount;
+
+        // 끌기 상태
+        WindowKind? dragKind;
+        List<WindowKind> dragGroup = new List<WindowKind>();
+        Dictionary<WindowKind, Rectangle> dragStartFrames = new Dictionary<WindowKind, Rectangle>();
+        Point dragStartMouse;
+        float resizeStartScale = 1;
+        SizeF resizeStartSize;
+
+        public SkinForm Main => Windows[WindowKind.Main];
+
+        public void Setup()
+        {
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) dpi = g.DpiX / 96f;
+            Windows[WindowKind.Main] = new MainView();
+            Windows[WindowKind.EQ] = new EQView();
+            Windows[WindowKind.Playlist] = new PlaylistView();
+            // EQ·재생목록 창은 메인 창에 딸려 있어 함께 최소화되고 함께 앞으로 옴
+            Windows[WindowKind.EQ].Owner = Main;
+            Windows[WindowKind.Playlist].Owner = Main;
+            Restore();
+            timer = new Timer { Interval = 33 };
+            timer.Tick += (s, e) => Tick();
+            timer.Start();
+        }
+
+        void Tick()
+        {
+            frameCount++;
+            if (Main.WindowState == FormWindowState.Minimized)
+            {
+                if (frameCount % 8 == 0) PlayerController.Shared.Tick();
+                return;
+            }
+            Main.Invalidate();
+            if (frameCount % 8 == 0)
+            {
+                Windows[WindowKind.Playlist].Invalidate();
+                PlayerController.Shared.Tick();
+            }
+        }
+
+        // MARK: 크기
+
+        public SizeF BaseSize(WindowKind k)
+        {
+            if (k == WindowKind.Playlist) return new SizeF(PlaylistSize.Width, shaded.Contains(k) ? 14 : PlaylistSize.Height);
+            return new SizeF(275, shaded.Contains(k) ? 14 : 116);
+        }
+
+        Size PixelSize(WindowKind k)
+        {
+            var b = BaseSize(k);
+            return new Size((int)Math.Round(b.Width * PixelScale), (int)Math.Round(b.Height * PixelScale));
+        }
+
+        public bool IsShaded(WindowKind k) => shaded.Contains(k);
+
+        public bool IsVisible(WindowKind k) => Windows.TryGetValue(k, out SkinForm w) && w.Visible;
+
+        List<WindowKind> VisibleKinds => AllKinds.Where(IsVisible).ToList();
+
+        /// 창 높이가 바뀔 때 위쪽은 그대로 두고, 바로 아래 붙어 있던 창들을 함께 올리거나 내림
+        void Resize(WindowKind k, Size size)
+        {
+            var old = Windows[k].Bounds;
+            int dy = size.Height - old.Height;
+            var below = new List<WindowKind>();
+            if (dy != 0)
+            {
+                var frontier = new Stack<Rectangle>();
+                frontier.Push(old);
+                var seen = new HashSet<WindowKind> { k };
+                while (frontier.Count > 0)
+                {
+                    var r = frontier.Pop();
+                    foreach (var o in VisibleKinds.Where(o => !seen.Contains(o)))
+                    {
+                        var f = Windows[o].Bounds;
+                        bool overlapX = f.Left < r.Right - 1 && f.Right > r.Left + 1;
+                        if (overlapX && Math.Abs(f.Top - r.Bottom) <= 1)
+                        {
+                            seen.Add(o);
+                            below.Add(o);
+                            frontier.Push(f);
+                        }
+                    }
+                }
+            }
+            Windows[k].Bounds = new Rectangle(old.Location, size);
+            foreach (var o in below)
+            {
+                var f = Windows[o].Bounds;
+                Windows[o].Location = new Point(f.Left, f.Top + dy);
+            }
+            Windows[k].Invalidate();
+            Save();
+        }
+
+        /// 모든 창의 배율을 바꿈. anchor 창의 왼쪽 위를 기준으로 다른 창의 상대 위치도 같은 비율로 늘림
+        public void SetScale(float s, WindowKind anchor = WindowKind.Main)
+        {
+            float next = Math.Max(MinScale, Math.Min(MaxScale, s));
+            if (Math.Abs(next - Scale) < 0.001) return;
+            float ratio = next / Scale;
+            var a = Windows[anchor].Location;
+            var tls = AllKinds.ToDictionary(k => k, k =>
+            {
+                var tl = Windows[k].Location;
+                return new Point((int)Math.Round(a.X + (tl.X - a.X) * ratio), (int)Math.Round(a.Y + (tl.Y - a.Y) * ratio));
+            });
+            Scale = next;
+            foreach (var k in AllKinds)
+            {
+                Windows[k].Bounds = new Rectangle(tls[k], PixelSize(k));
+                Windows[k].Invalidate();
+            }
+            Save();
+        }
+
+        public void ToggleShade(WindowKind k)
+        {
+            if (!shaded.Remove(k)) shaded.Add(k);
+            Resize(k, PixelSize(k));
+        }
+
+        public void SetVisible(WindowKind k, bool on)
+        {
+            if (k == WindowKind.Main || !Windows.TryGetValue(k, out SkinForm w)) return;
+            if (on) w.Show(); else w.Hide();
+            Save();
+            PlayerController.Shared.OnChanged();
+        }
+
+        public void ToggleVisible(WindowKind k) => SetVisible(k, !IsVisible(k));
+
+        public void SetAlwaysOnTop(bool on)
+        {
+            AlwaysOnTop = on;
+            foreach (var w in Windows.Values) w.TopMost = on;
+            Save();
+            PlayerController.Shared.OnChanged();
+        }
+
+        public void SetPlaylistSize(SizeF s)
+        {
+            PlaylistSize = new SizeF(Math.Max(275, (float)Math.Round(s.Width)), Math.Max(116, (float)Math.Round(s.Height)));
+            Resize(WindowKind.Playlist, PixelSize(WindowKind.Playlist));
+        }
+
+        /// 메인 창을 내리면 딸린 창도 함께 내려감
+        public void MinimizeAll() => Main.WindowState = FormWindowState.Minimized;
+
+        // MARK: 끌어서 옮기기
+
+        /// 메인 창을 끌면 붙어 있는 창이 함께 움직임. Shift를 누르면 혼자 움직임
+        public void BeginDrag(WindowKind k, bool alone)
+        {
+            dragKind = k;
+            dragStartMouse = Cursor.Position;
+            var kinds = VisibleKinds;
+            if (k == WindowKind.Main && !alone)
+            {
+                var rects = kinds.Select(o => (RectangleF)Windows[o].Bounds).ToList();
+                int idx = kinds.IndexOf(WindowKind.Main);
+                dragGroup = Snap.Connected(idx, rects, 1.5f).Select(i => kinds[i]).ToList();
+            }
+            else dragGroup = new List<WindowKind> { k };
+            dragStartFrames = kinds.ToDictionary(o => o, o => Windows[o].Bounds);
+        }
+
+        public void ContinueDrag()
+        {
+            if (!(dragKind is WindowKind k) || !dragStartFrames.TryGetValue(k, out Rectangle start)) return;
+            var m = Cursor.Position;
+            float dx = m.X - dragStartMouse.X, dy = m.Y - dragStartMouse.Y;
+            var moving = new RectangleF(start.X + dx, start.Y + dy, start.Width, start.Height);
+            var others = VisibleKinds.Where(o => !dragGroup.Contains(o)).Select(o => (RectangleF)Windows[o].Bounds).ToList();
+            var screens = Screen.AllScreens.Select(s => (RectangleF)s.WorkingArea).ToList();
+            var snap = Snap.Offset(moving, others, screens, 10 * dpi);
+            dx += snap.Width;
+            dy += snap.Height;
+            foreach (var g in dragGroup)
+                if (dragStartFrames.TryGetValue(g, out Rectangle f))
+                    Windows[g].Location = new Point((int)Math.Round(f.X + dx), (int)Math.Round(f.Y + dy));
+        }
+
+        public void EndDrag()
+        {
+            dragKind = null;
+            dragGroup = new List<WindowKind>();
+            Save();
+        }
+
+        // MARK: 끌어서 크기 바꾸기
+
+        public void BeginResize(WindowKind k)
+        {
+            dragKind = k;
+            dragStartMouse = Cursor.Position;
+            resizeStartScale = Scale;
+            resizeStartSize = PlaylistSize;
+        }
+
+        public void ContinueResize()
+        {
+            if (!(dragKind is WindowKind k)) return;
+            var m = Cursor.Position;
+            float dx = m.X - dragStartMouse.X, dy = m.Y - dragStartMouse.Y;
+            if (k == WindowKind.Playlist)
+            {
+                SetPlaylistSize(new SizeF(resizeStartSize.Width + dx / PixelScale, resizeStartSize.Height + dy / PixelScale));
+            }
+            else
+            {
+                // 메인·EQ 창은 모양을 유지한 채 전체 배율을 바꿈
+                float startWidth = 275 * resizeStartScale * dpi;
+                SetScale(resizeStartScale * (startWidth + dx) / startWidth, k);
+            }
+        }
+
+        // MARK: 저장·복원
+
+        static string Key(WindowKind k) => k == WindowKind.Main ? "main" : k == WindowKind.EQ ? "eq" : "playlist";
+
+        public void Save()
+        {
+            if (Windows.Count < 3) return;
+            Settings.Set("scale", (double)Scale);
+            Settings.Set("playlistSize", new[] { (double)PlaylistSize.Width, PlaylistSize.Height });
+            Settings.Set("shaded", shaded.Select(Key).ToArray());
+            Settings.Set("alwaysOnTop", AlwaysOnTop);
+            // 최소화된 동안은 위치가 화면 밖 값이라 저장하지 않음
+            if (Main.WindowState == FormWindowState.Minimized) return;
+            foreach (var k in AllKinds)
+            {
+                var tl = Windows[k].Location;
+                Settings.Set("pos." + Key(k), new[] { (double)tl.X, tl.Y });
+                Settings.Set("visible." + Key(k), k == WindowKind.Main || IsVisible(k));
+            }
+        }
+
+        void Restore()
+        {
+            var screen = Screen.PrimaryScreen.WorkingArea;
+            if (Settings.Has("scale")) Scale = Math.Max(MinScale, Math.Min(MaxScale, (float)Settings.GetDouble("scale", DefaultScale)));
+            if (Settings.GetDoubles("playlistSize") is double[] ps && ps.Length == 2)
+                PlaylistSize = new SizeF(Math.Max(275, (float)ps[0]), Math.Max(116, (float)ps[1]));
+            if (!Settings.Has("scale"))
+            {
+                // 처음 실행: 기본 배율로 하되, 세 창을 세로로 쌓아 화면을 넘으면 줄임
+                Scale = Math.Max(1, Math.Min(DefaultScale, (screen.Height - 60) / dpi / (116 + 116 + PlaylistSize.Height)));
+            }
+            foreach (var s in Settings.GetStrings("shaded") ?? new string[0])
+                foreach (var k in AllKinds) if (Key(k) == s) shaded.Add(k);
+            AlwaysOnTop = Settings.GetBool("alwaysOnTop");
+
+            int x = screen.Left + (screen.Width - (int)(275 * PixelScale)) / 2;
+            int y = screen.Top + 30;
+            foreach (var k in AllKinds)
+            {
+                var size = PixelSize(k);
+                var tl = new Point(x, y);
+                if (Settings.GetDoubles("pos." + Key(k)) is double[] p && p.Length == 2)
+                {
+                    var saved = new Point((int)p[0], (int)p[1]);
+                    // 연결된 모니터가 바뀌어 화면 밖이면 기본 위치로
+                    if (Screen.AllScreens.Any(sc => Rectangle.Inflate(sc.WorkingArea, 20, 20).Contains(saved))) tl = saved;
+                }
+                Windows[k].Bounds = new Rectangle(tl, size);
+                y += size.Height;
+                Windows[k].TopMost = AlwaysOnTop;
+            }
+        }
+
+        /// 메인 창을 띄운 뒤 부름
+        public void ShowSecondary()
+        {
+            foreach (var k in new[] { WindowKind.EQ, WindowKind.Playlist })
+                if (Settings.GetBool("visible." + Key(k), true)) Windows[k].Show();
+        }
+
+        public void RedrawAll()
+        {
+            foreach (var w in Windows.Values) w.Invalidate();
+        }
+
+        public void BringAllToFront()
+        {
+            if (Main.WindowState == FormWindowState.Minimized) Main.WindowState = FormWindowState.Normal;
+            Main.Activate();
+        }
+    }
+}

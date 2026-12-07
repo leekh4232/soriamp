@@ -64,8 +64,12 @@ enum AppUpdater {
             return nil  // 아직 올린 릴리스가 없음
         }
         guard let tag = j["tag_name"] as? String, let assets = j["assets"] as? [[String: Any]] else { return nil }
+        // 같은 릴리스에 Windows판(SoriAmp-Windows-<버전>.zip)도 올라가므로 그것은 건너뜀
         func url(_ suffix: String) -> URL? {
-            (assets.first { ($0["name"] as? String)?.hasSuffix(suffix) == true }?["browser_download_url"] as? String)
+            (assets.first {
+                guard let name = $0["name"] as? String else { return false }
+                return name.hasSuffix(suffix) && !name.contains("Windows")
+            }?["browser_download_url"] as? String)
                 .flatMap(URL.init(string:))
         }
         guard let zip = url(".zip"), let sum = url(".zip.sha256") else { return nil }

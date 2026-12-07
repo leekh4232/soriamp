@@ -1,0 +1,288 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using SoriAmp.Core;
+
+namespace SoriAmp.Audio
+{
+    /// 재생 전에 필요한 정보(실제 오디오 주소, 샘플레이트, 길이)를 구함. 모두 백그라운드에서 부름
+    static class MediaResolver
+    {
+        public sealed class StreamInfo
+        {
+            public string Url;
+            public int SampleRate;
+            public int Channels;
+            public int BitrateKbps;
+            public double? Duration;
+            public string Title;
+            public string Artist;
+            public string Thumbnail;
+        }
+
+        public static AppException MissingTool(string tool) =>
+            new AppException(tool == "ffmpeg"
+                ? "ffmpeg가 필요함. 명령 프롬프트에서 winget install Gyan.FFmpeg 실행"
+                : tool + "가 필요함. 환경설정 > 업데이트에서 설치");
+
+        static readonly Dictionary<string, (StreamInfo Info, DateTime Time)> youtubeCache = new Dictionary<string, (StreamInfo, DateTime)>();
+        static readonly object cacheLock = new object();
+
+        static Dictionary<string, object> ParseJson(byte[] data)
+        {
+            try { return Settings.Json().DeserializeObject(Encoding.UTF8.GetString(data)) as Dictionary<string, object>; }
+            catch { return null; }
+        }
+
+        static string Str(Dictionary<string, object> d, string k) => d != null && d.TryGetValue(k, out object v) ? v as string : null;
+
+        static double? Num(Dictionary<string, object> d, string k)
+        {
+            if (d == null || !d.TryGetValue(k, out object v) || v == null) return null;
+            if (v is string s) return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double r) ? r : (double?)null;
+            return Settings.ToDouble(v, double.NaN) is double x && !double.IsNaN(x) ? x : (double?)null;
+        }
+
+        static string FirstError(string stderr, string fallback) =>
+            stderr.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Contains("ERROR")) ?? fallback;
+
+        /// 유튜브 영상의 최고 음질 오디오 스트림
+        public static StreamInfo YouTubeStream(string page)
+        {
+            lock (cacheLock)
+                if (youtubeCache.TryGetValue(page, out var c) && DateTime.UtcNow - c.Time < TimeSpan.FromHours(1)) return c.Info;
+            string ytdlp = Tools.Find("yt-dlp") ?? throw MissingTool("yt-dlp");
+            // bestaudio: 영상 없이 가장 좋은 오디오(대개 Opus 약 160kbps, 48kHz)
+            var r = Tools.Run(ytdlp, new[] { "-J", "--no-playlist", "--no-warnings", "-f", "bestaudio/best", page }, 60000);
+            var json = r.Status == 0 ? ParseJson(r.Stdout) : null;
+            string url = Str(json, "url");
+            if (url == null) throw new AppException(FirstError(r.Stderr, "유튜브 주소를 열 수 없음"));
+            // 유튜브가 이 시각 전에는 주소를 열어 주지 않음(403). 대개 몇 초 뒤라서 그때까지 기다림
+            if (Num(json, "available_at") is double at)
+            {
+                double wait = at - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+                if (wait > 0 && wait < 60) System.Threading.Thread.Sleep((int)((wait + 0.5) * 1000));
+            }
+            var info = new StreamInfo
+            {
+                Url = url,
+                SampleRate = (int)(Num(json, "asr") ?? 48000),
+                Channels = (int)(Num(json, "audio_channels") ?? 2),
+                BitrateKbps = (int)(Num(json, "abr") ?? 0),
+                Duration = Num(json, "duration"),
+                Title = Str(json, "track") ?? Str(json, "title"),
+                Artist = Str(json, "artist") ?? Str(json, "uploader") ?? Str(json, "channel"),
+                Thumbnail = JpegThumbnail(json),
+            };
+            lock (cacheLock) youtubeCache[page] = (info, DateTime.UtcNow);
+            return info;
+        }
+
+        /// Windows 기본 그림 해독기는 webp를 못 읽으므로 jpg 썸네일을 고름(가장 큰 것)
+        static string JpegThumbnail(Dictionary<string, object> json)
+        {
+            if (json != null && json.TryGetValue("thumbnails", out object t) && t is IEnumerable list)
+            {
+                var best = list.OfType<Dictionary<string, object>>()
+                    .Where(d => Str(d, "url") is string u && (u.Contains(".jpg") || u.Contains(".png")))
+                    .OrderByDescending(d => (Num(d, "width") ?? 0) * (Num(d, "height") ?? 0))
+                    .ThenByDescending(d => Num(d, "preference") ?? -1000)
+                    .FirstOrDefault();
+                if (best != null) return Str(best, "url");
+            }
+            string one = Str(json, "thumbnail");
+            return one != null && !one.Contains(".webp") ? one : null;
+        }
+
+        /// 유튜브 재생목록이나 영상 주소를 재생목록 항목으로 바꿈
+        public static List<Track> YouTubeEntries(string page)
+        {
+            string ytdlp = Tools.Find("yt-dlp") ?? throw MissingTool("yt-dlp");
+            if (YouTube.IsPlaylistURL(page))
+            {
+                var r = Tools.Run(ytdlp, new[] { "--flat-playlist", "-J", "--no-warnings", page }, 120000);
+                var entries = YouTube.ParseFlatPlaylist(Encoding.UTF8.GetString(r.Stdout)).Entries;
+                if (r.Status != 0 || entries.Count == 0) throw new AppException("재생목록을 읽을 수 없음");
+                return entries;
+            }
+            var info = YouTubeStream(page);
+            return new List<Track> { new Track(page, info.Title, info.Artist, null, info.Duration) };
+        }
+
+        /// Windows가 직접 못 여는 로컬 파일(ogg, opus 등)의 형식
+        public static StreamInfo LocalFile(string path)
+        {
+            string ffprobe = Tools.Find("ffprobe") ?? throw MissingTool("ffmpeg");
+            var r = Tools.Run(ffprobe, new[] { "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=sample_rate,channels:format=duration,bit_rate", "-of", "json", path }, 20000);
+            var json = r.Status == 0 ? ParseJson(r.Stdout) : null;
+            var stream = FirstStream(json);
+            if (!(Num(stream, "sample_rate") is double rate)) throw new AppException("파일 형식을 읽을 수 없음");
+            var format = json.TryGetValue("format", out object f) ? f as Dictionary<string, object> : null;
+            return new StreamInfo
+            {
+                Url = path,
+                SampleRate = (int)rate,
+                Channels = (int)(Num(stream, "channels") ?? 2),
+                BitrateKbps = (int)((Num(format, "bit_rate") ?? 0) / 1000),
+                Duration = Num(format, "duration"),
+            };
+        }
+
+        static Dictionary<string, object> FirstStream(Dictionary<string, object> json)
+        {
+            if (json != null && json.TryGetValue("streams", out object s) && s is IEnumerable list)
+                return list.OfType<Dictionary<string, object>>().FirstOrDefault();
+            return null;
+        }
+
+        /// 인터넷 라디오: 주소가 .pls/.m3u면 안의 첫 방송 주소로 바꾸고 ffprobe로 형식을 확인
+        public static StreamInfo Radio(string address)
+        {
+            string url = address;
+            string ext = ExtensionOf(url);
+            if (PlaylistFile.Extensions.Contains(ext))
+            {
+                byte[] data = Net.Download(url, 20);
+                string baseDir = url.Substring(0, url.LastIndexOf('/') + 1);
+                var list = PlaylistFile.Parse(TextDecoding.DecodeFile(data), baseDir, PlaylistFormat.FromPath(url));
+                url = list.FirstOrDefault()?.Location ?? throw new AppException("방송 목록이 비어 있음");
+            }
+            string ffprobe = Tools.Find("ffprobe") ?? throw MissingTool("ffmpeg");
+            var r = Tools.Run(ffprobe, new[] { "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=sample_rate,channels,bit_rate:format_tags=icy-name,icy-br", "-of", "json", url }, 20000);
+            var json = r.Status == 0 ? ParseJson(r.Stdout) : null;
+            var stream = FirstStream(json);
+            if (!(Num(stream, "sample_rate") is double rate)) throw new AppException("방송에 연결할 수 없음");
+            Dictionary<string, object> tags = null;
+            if (json.TryGetValue("format", out object f) && f is Dictionary<string, object> fd && fd.TryGetValue("tags", out object t))
+                tags = t as Dictionary<string, object>;
+            int br = Num(stream, "bit_rate") is double b ? (int)(b / 1000) : (int)(Num(tags, "icy-br") ?? 0);
+            return new StreamInfo
+            {
+                Url = url,
+                SampleRate = (int)rate,
+                Channels = (int)(Num(stream, "channels") ?? 2),
+                BitrateKbps = br,
+                Title = Str(tags, "icy-name"),
+            };
+        }
+
+        static string ExtensionOf(string url)
+        {
+            string path = Uri.TryCreate(url, UriKind.Absolute, out Uri u) ? u.AbsolutePath : url;
+            int slash = path.LastIndexOf('/'), dot = path.LastIndexOf('.');
+            return dot > slash ? path.Substring(dot + 1).ToLowerInvariant() : "";
+        }
+    }
+
+    /// 로컬 파일의 제목·가수·길이
+    static class MetadataLoader
+    {
+        public static readonly HashSet<string> AudioExtensions = new HashSet<string>
+        {
+            "mp3", "m4a", "aac", "alac", "flac", "wav", "wave", "aif", "aiff", "aifc", "caf", "mp2", "ogg", "opus", "wma", "ape", "wv",
+        };
+
+        /// Windows(Media Foundation)가 직접 못 여는 형식은 ffmpeg로 풀어 재생함
+        public static readonly HashSet<string> FfmpegOnly = new HashSet<string> { "ogg", "opus", "ape", "wv", "caf" };
+
+        /// 백그라운드(MTA) 스레드에서 부름
+        public static Track Load(Track track)
+        {
+            if (!track.IsFile) return track;
+            var t = track.Clone();
+            string ext = t.Extension;
+            if (ext == "mp3")
+            {
+                var tag = ID3.Read(t.Location);
+                if (tag != null)
+                {
+                    if (tag.Title.Length > 0) t.Title = tag.Title;
+                    if (tag.Artist.Length > 0) t.Artist = tag.Artist;
+                    if (tag.Album.Length > 0) t.Album = tag.Album;
+                }
+            }
+            else
+            {
+                var tags = TagReader.Read(t.Location);
+                if (tags != null)
+                {
+                    if (tags.Get("title") is string ti && ti.Length > 0) t.Title = ti;
+                    if (tags.Get("artist") is string ar && ar.Length > 0) t.Artist = ar;
+                    if (tags.Get("album") is string al && al.Length > 0) t.Album = al;
+                }
+            }
+            if (!FfmpegOnly.Contains(ext))
+            {
+                try
+                {
+                    using (var d = DecoderFactory.Open(t.Location))
+                        if (d.LengthFrames > 0) t.Duration = (double)d.LengthFrames / d.SampleRate;
+                }
+                catch { }
+            }
+            if (t.Duration == null && Tools.Find("ffprobe") is string ffprobe)
+            {
+                var r = Tools.Run(ffprobe, new[] { "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", t.Location }, 10000);
+                if (double.TryParse(Encoding.UTF8.GetString(r.Stdout).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+                    t.Duration = d;
+            }
+            return t;
+        }
+
+        /// 폴더는 안쪽까지 훑어 오디오 파일만 이름순으로 모음
+        public static List<Track> Expand(IEnumerable<string> items)
+        {
+            var result = new List<Track>();
+            foreach (string item in items)
+            {
+                if (item.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || item.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Add(new Track(item));
+                    continue;
+                }
+                if (Directory.Exists(item))
+                {
+                    IEnumerable<string> files;
+                    try
+                    {
+                        files = Directory.EnumerateFiles(item, "*", SearchOption.AllDirectories)
+                            .Where(f => !Path.GetFileName(f).StartsWith(".") && (File.GetAttributes(f) & FileAttributes.Hidden) == 0)
+                            .Where(f => AudioExtensions.Contains(Ext(f)))
+                            .OrderBy(f => f, new Logical())
+                            .ToList();
+                    }
+                    catch { continue; }
+                    // 폴더로 넣은 곡은 그 곡이 든 폴더를 앨범으로 묶음(하위 폴더마다 따로)
+                    result.AddRange(files.Select(f => new Track(f, group: Path.GetDirectoryName(f))));
+                }
+                else if (File.Exists(item))
+                {
+                    string ext = Ext(item);
+                    if (PlaylistFile.Extensions.Contains(ext))
+                    {
+                        try { result.AddRange(PlaylistFile.Read(item)); } catch { }
+                    }
+                    else if (AudioExtensions.Contains(ext)) result.Add(new Track(item));
+                }
+            }
+            return result;
+        }
+
+        [System.Runtime.InteropServices.DllImport("shlwapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int StrCmpLogicalW(string a, string b);
+
+        /// 탐색기와 같은 이름순(숫자는 크기순)
+        sealed class Logical : IComparer<string>
+        {
+            public int Compare(string a, string b) => StrCmpLogicalW(a ?? "", b ?? "");
+        }
+
+        static string Ext(string path) => Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+    }
+}
