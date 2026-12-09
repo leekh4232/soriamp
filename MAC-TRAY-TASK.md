@@ -51,8 +51,8 @@ Windows판과 같은 동작이 기준임. macOS에서는 트레이 대신 메뉴
   - 숨기기 직전에 `save()`를 한 번 부르고 숨긴 동안에는 보임 여부를 저장하지 않거나 기억해 둔 값으로 저장함
   - 이 상태로 `종료`해도 다음 실행 때 EQ·재생목록 창이 숨기기 전과 같이 떠야 함
 - 숨긴 동안에는 창 다시 그리기를 건너뛰되, `PlayerController.shared.tick()`은 8프레임마다 계속 부름(다음 곡 넘김·취침 타이머·Last.fm 기록이 여기에 달려 있음)
-- 다시 여는 길: 메뉴 막대 아이콘 왼쪽 클릭, 아이콘 메뉴의 `SoriAmp 창 열기`, Dock 아이콘 클릭(`applicationShouldHandleReopen`), Finder에서 파일 열기
-- Dock 아이콘 처리(권장): 숨길 때 `NSApp.setActivationPolicy(.accessory)`로 Dock에서 빼고 다시 열 때 `.regular`로 되돌린 뒤 `NSApp.activate(ignoringOtherApps: true)`를 부름
+- 다시 여는 길: 메뉴 막대 아이콘 왼쪽 클릭, 아이콘 메뉴의 `SoriAmp 창 열기`, Finder에서 파일 열기, Finder나 Launchpad에서 앱을 다시 실행(`applicationShouldHandleReopen`)
+- Dock 아이콘 처리(확정): 숨길 때 `NSApp.setActivationPolicy(.accessory)`로 Dock에서 빼고 다시 열 때 `.regular`로 되돌린 뒤 `NSApp.activate(ignoringOtherApps: true)`를 부름
   - Windows판은 숨기면 작업 표시줄에서 사라지므로 같은 동작임
   - `.accessory`에서는 Dock 아이콘이 없으므로 다시 여는 길은 메뉴 막대 아이콘뿐임
 - 최소화(대역 창 `minimizeProxy`) 상태에서 `메뉴 막대로 숨기기`를 누르면, 대역 창을 먼저 치우고 숨김. 다시 열 때 Dock에 대역 창이 남아 있으면 안 됨
@@ -109,6 +109,7 @@ Windows판과 같은 동작이 기준임. macOS에서는 트레이 대신 메뉴
 ### `mac/Sources/SoriAmp/main.swift`
 
 - `applicationDidFinishLaunching`에서 메뉴 막대 아이콘을 만듦
+- `application(_:open:)`: 숨긴 상태면 곡을 추가한 뒤 `bringAllToFront()`로 창을 다시 엶
 - `applicationShouldHandleReopen`은 지금처럼 `bringAllToFront()`를 부르면 숨긴 상태도 풀림
 - `applicationWillTerminate`에서 메뉴 막대 아이콘을 지움
 
@@ -129,7 +130,8 @@ Windows판과 같은 동작이 기준임. macOS에서는 트레이 대신 메뉴
 - 숨긴 상태에서 아이콘 메뉴 `종료` → 앱이 끝나고 메뉴 막대 아이콘도 사라짐. 다시 실행하면 EQ·재생목록 창이 숨기기 전 상태로 뜸
 - `⌘Q`와 메인 창 메뉴의 `종료`는 바로 앱을 끝냄
 - 최소화한 뒤 아이콘 메뉴 `메뉴 막대로 숨기기` → Dock에 대역 창이 남지 않음
-- Dock 아이콘 처리를 넣었다면, 숨기면 Dock 아이콘이 빠지고 다시 열면 돌아옴
+- 숨기면 Dock 아이콘과 `⌘Tab` 목록에서 SoriAmp가 빠지고, 다시 열면 둘 다 돌아옴
+- 숨긴 상태에서 Finder로 음악 파일을 열면 Dock 아이콘이 돌아오고 창이 다시 뜸
 
 ## 참고: Windows판 구현 요약
 
