@@ -459,7 +459,7 @@ final class MainView: BaseView {
         case "logo": Menus.showAbout()
         case "minimize": wm.minimizeAll()
         case "shade": wm.toggleShade(.main)
-        case "close": NSApp.terminate(nil)
+        case "close": wm.hideToTray()
         case "clutter1": wm.setAlwaysOnTop(!wm.alwaysOnTop)
         case "clutter2": FileInfoPanel.show(for: controller.currentTrack)
         case "clutter3": wm.setScale(wm.scale >= 3.5 ? wm.scale / 2 : wm.scale * 2)

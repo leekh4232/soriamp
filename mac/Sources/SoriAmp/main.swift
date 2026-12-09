@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlayerController.shared.restore()
         WindowManager.shared.setup()
         NowPlaying.shared.setup()
+        StatusItem.shared.setup()
         launched = true
         // 터미널에서 실행 인자로 준 파일·주소: SoriAmp <파일|유튜브 주소|라디오 주소>...
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
@@ -36,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         if launched {
             PlayerController.shared.add(urls, replace: true)
+            if WindowManager.shared.inTray { WindowManager.shared.bringAllToFront() }
         } else {
             pendingOpen += urls
         }
@@ -50,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlayerController.shared.engine.stop()
         PlayerController.shared.save()
         WindowManager.shared.save()
+        StatusItem.shared.remove()
         // 바꿔 둔 출력 장치 샘플레이트를 원래대로
         OutputDevice.restoreOriginal()
         OutputDevice.releaseHog()

@@ -41,13 +41,16 @@ final class WindowManager: NSObject, NSWindowDelegate {
         restore()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer!, forMode: .eventTracking)
+        // 숨긴 채 안내 창이 떠 있어도 다음 곡으로 넘어가게 함
+        RunLoop.main.add(timer!, forMode: .modalPanel)
     }
 
     private func tick() {
         frameCount += 1
-        windows[.main]?.contentView?.needsDisplay = true
+        // 숨긴 동안에는 그리지 않고 재생 진행(다음 곡·취침 타이머·Last.fm)만 챙김
+        if !inTray { windows[.main]?.contentView?.needsDisplay = true }
         if frameCount % 8 == 0 {
-            windows[.playlist]?.contentView?.needsDisplay = true
+            if !inTray { windows[.playlist]?.contentView?.needsDisplay = true }
             PlayerController.shared.tick()
         }
     }
@@ -69,7 +72,11 @@ final class WindowManager: NSObject, NSWindowDelegate {
     func isShaded(_ k: WindowKind) -> Bool { shaded.contains(k) }
 
     /// 최소화로 잠시 숨긴 창도 보이는 창으로 침(종료할 때 상태 저장용)
-    func isVisible(_ k: WindowKind) -> Bool { (windows[k]?.isVisible ?? false) || hiddenByMinimize.contains(k) }
+    /// 메뉴 막대로 숨긴 동안에는 숨기기 전에 보이던 창을 보이는 창으로 침
+    func isVisible(_ k: WindowKind) -> Bool {
+        if inTray { return trayVisible.contains(k) }
+        return (windows[k]?.isVisible ?? false) || hiddenByMinimize.contains(k)
+    }
 
     private var visibleKinds: [WindowKind] { WindowKind.allCases.filter { isVisible($0) } }
 
@@ -139,7 +146,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
 
     func setVisible(_ k: WindowKind, _ on: Bool) {
         guard k != .main, let w = windows[k] else { return }
-        if on {
+        if inTray {
+            // 숨긴 동안에는 띄우지 않고 다시 열 때의 상태만 바꿈
+            if on { trayVisible.insert(k) } else { trayVisible.remove(k) }
+        } else if on {
             w.orderFront(nil)
         } else {
             w.orderOut(nil)
@@ -165,7 +175,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     /// 보이는 창 전체를 한 장의 그림으로 찍은 대역 창을 Dock으로 내림
     /// 창마다 따로 내리면 메인 창만 애니메이션되고 나머지는 한꺼번에 사라지므로, 하나의 화면처럼 보이게 함
     func minimizeAll() {
-        guard minimizeProxy == nil else { return }
+        guard minimizeProxy == nil, !inTray else { return }
         let shots: [(NSBitmapImageRep, NSRect)] = visibleKinds.compactMap { k in
             guard let w = windows[k], let v = w.contentView,
                   let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
@@ -211,6 +221,44 @@ final class WindowManager: NSObject, NSWindowDelegate {
         hiddenByMinimize = []
         minimizeProxy?.orderOut(nil)
         minimizeProxy = nil
+    }
+
+    // MARK: 메뉴 막대로 숨기기
+
+    private(set) var inTray = false
+    /// 숨기기 전에 보이던 창. 다시 열 때와 숨긴 채 종료할 때 씀
+    private var trayVisible: Set<WindowKind> = []
+
+    /// 세 창을 숨기고 메뉴 막대 아이콘만 남김. 재생은 계속됨
+    func hideToTray() {
+        guard !inTray else { return }
+        if let proxy = minimizeProxy {
+            // 최소화 상태: Dock에 대역 창이 남지 않게 먼저 치움
+            minimizeProxy = nil
+            proxy.close()
+            trayVisible = hiddenByMinimize
+            hiddenByMinimize = []
+        } else {
+            trayVisible = Set(visibleKinds)
+        }
+        inTray = true
+        save()
+        for w in windows.values { w.orderOut(nil) }
+        NSApp.setActivationPolicy(.accessory)
+        PlayerController.shared.changed()
+        DispatchQueue.main.async { StatusItem.shared.showHintOnce() }
+    }
+
+    private func showFromTray() {
+        inTray = false
+        NSApp.setActivationPolicy(.regular)
+        let order: [WindowKind] = [.playlist, .eq, .main]
+        for k in order where k == .main || trayVisible.contains(k) { windows[k]?.orderFront(nil) }
+        trayVisible = []
+        windows[.main]?.makeKey()
+        NSApp.activate(ignoringOtherApps: true)
+        save()
+        PlayerController.shared.changed()
     }
 
     // MARK: 끌어서 옮기기
@@ -337,7 +385,7 @@ final class WindowManager: NSObject, NSWindowDelegate {
     /// 앱 활성화가 끝난 뒤라야 순서 변경이 먹혀서 다음 차례로 미룸. 누른 창은 맨 위에 둠
     private func raiseTogether(keeping key: NSWindow?) {
         DispatchQueue.main.async { [self] in
-            guard hiddenByMinimize.isEmpty, NSApp.isActive else { return }
+            guard hiddenByMinimize.isEmpty, !inTray, NSApp.isActive else { return }
             let top = key ?? NSApp.keyWindow
             for k in visibleKinds where windows[k] !== top { windows[k]?.orderFront(nil) }
             top?.orderFront(nil)
@@ -359,6 +407,10 @@ final class WindowManager: NSObject, NSWindowDelegate {
     }
 
     func bringAllToFront() {
+        if inTray {
+            showFromTray()
+            return
+        }
         if let proxy = minimizeProxy, proxy.isMiniaturized {
             proxy.deminiaturize(nil)
             return

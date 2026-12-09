@@ -60,8 +60,47 @@ enum Menus {
         m.addItem(ActionItem("항상 위에", checked: wm.alwaysOnTop) { wm.setAlwaysOnTop(!wm.alwaysOnTop) })
         m.addItem(ActionItem("환경설정…") { PreferencesWindow.show() })
         m.addItem(.separator())
+        m.addItem(ActionItem("메뉴 막대로 숨기기") { wm.hideToTray() })
         m.addItem(ActionItem("종료") { NSApp.terminate(nil) })
         return m
+    }
+
+    // MARK: 메뉴 막대 아이콘 메뉴
+
+    static func statusItems() -> [NSMenuItem] {
+        var now = c.currentTrack?.displayTitle ?? "재생할 곡 없음"
+        if now.count > 60 { now = String(now.prefix(59)) + "…" }
+        let title = NSMenuItem(title: now, action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        // 숨긴 상태에서도 새로 띄우는 창이 앞에 오게 함
+        func front(_ show: @escaping () -> Void) -> () -> Void {
+            { NSApp.activate(ignoringOtherApps: true); show() }
+        }
+        return [
+            title,
+            .separator(),
+            c.isPlaying ? ActionItem("일시정지") { c.pause() } : ActionItem("재생") { c.play() },
+            ActionItem("정지") { c.stop() },
+            ActionItem("이전 곡") { c.previous() },
+            ActionItem("다음 곡") { c.next() },
+            ActionItem("이전 앨범") { c.previousAlbum() },
+            ActionItem("다음 앨범") { c.nextAlbum() },
+            .separator(),
+            ActionItem("셔플", checked: c.shuffle) { c.shuffle.toggle() },
+            ActionItem("반복", checked: c.repeatOn) { c.repeatOn.toggle() },
+            submenu("취침 타이머", sleepItems()),
+            submenu("출력 장치", outputItems()),
+            .separator(),
+            ActionItem("파일 열기…") { openFiles(replace: true) },
+            ActionItem("폴더 열기…") { openFolder(replace: true) },
+            ActionItem("주소 열기 (유튜브·라디오)…", front { URLPanel.show() }),
+            ActionItem("가사", front { LyricsPanel.show() }),
+            ActionItem("환경설정…", front { PreferencesWindow.show() }),
+            .separator(),
+            wm.inTray ? ActionItem("SoriAmp 창 열기") { wm.bringAllToFront() }
+                      : ActionItem("메뉴 막대로 숨기기") { wm.hideToTray() },
+            ActionItem("종료") { NSApp.terminate(nil) },
+        ]
     }
 
     static func playbackItems() -> [NSMenuItem] {
