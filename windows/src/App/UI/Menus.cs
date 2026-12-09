@@ -86,8 +86,59 @@ namespace SoriAmp.UI
             Item("항상 위에", () => WM.SetAlwaysOnTop(!WM.AlwaysOnTop), WM.AlwaysOnTop, "Ctrl+A"),
             Item("환경설정…", PreferencesWindow.Show, keys: "Ctrl+,"),
             Sep(),
-            Item("종료", Program.Quit, keys: "Alt+F4"),
+            Item("트레이로 숨기기", WM.HideToTray),
+            Item("종료", Program.Quit),
         });
+
+        // MARK: 트레이 아이콘 오른쪽 클릭 메뉴
+
+        /// 열 때마다 지금 상태로 항목을 다시 만듦
+        public static ContextMenuStrip TrayMenu()
+        {
+            var m = Menu(new ToolStripItem[0]);
+            m.Opening += (s, e) =>
+            {
+                var old = m.Items.Cast<ToolStripItem>().ToList();
+                m.Items.Clear();
+                old.ForEach(i => i.Dispose());
+                m.Items.AddRange(TrayItems().ToArray());
+                // 항목이 없던 메뉴는 열기가 취소된 채로 오므로 되돌림
+                e.Cancel = false;
+            };
+            return m;
+        }
+
+        static IEnumerable<ToolStripItem> TrayItems()
+        {
+            // 메뉴 글자에서 &는 단축키 표시로 읽히므로 두 번 씀
+            string now = C.CurrentTrack is Track t ? t.DisplayTitle.Replace("&", "&&") : "재생할 곡 없음";
+            if (now.Length > 60) now = now.Substring(0, 59) + "…";
+            return new ToolStripItem[]
+            {
+                Info(now),
+                Sep(),
+                C.IsPlaying ? Item("일시정지", C.Pause) : Item("재생", C.Play),
+                Item("정지", C.Stop),
+                Item("이전 곡", C.Previous),
+                Item("다음 곡", C.Next),
+                Item("이전 앨범", C.PreviousAlbum),
+                Item("다음 앨범", C.NextAlbum),
+                Sep(),
+                Item("셔플", () => C.Shuffle = !C.Shuffle, C.Shuffle),
+                Item("반복", () => C.RepeatOn = !C.RepeatOn, C.RepeatOn),
+                Sub("취침 타이머", SleepItems()),
+                Sub("출력 장치", OutputItems()),
+                Sep(),
+                Item("파일 열기…", () => OpenFiles(true)),
+                Item("폴더 열기…", () => OpenFolder(true)),
+                Item("주소 열기 (유튜브·라디오)…", URLPanel.Show),
+                Item("가사", LyricsPanel.Show),
+                Item("환경설정…", PreferencesWindow.Show),
+                Sep(),
+                WM.InTray ? Item("SoriAmp 창 열기", WM.BringAllToFront) : Item("트레이로 숨기기", WM.HideToTray),
+                Item("종료", Program.Quit),
+            };
+        }
 
         static IEnumerable<ToolStripItem> PlaybackItems() => new ToolStripItem[]
         {

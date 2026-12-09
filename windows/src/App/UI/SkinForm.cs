@@ -195,13 +195,14 @@ namespace SoriAmp.UI
         protected string pressedID;
         protected bool pressedInside;
 
-        /// 창을 닫으면 숨기기만 함(메인 창은 앱을 끝냄)
+        /// 창을 닫으면 숨기기만 함. 메인 창을 닫으면 트레이로 들어가고, 메뉴의 [종료]로만 앱을 끝냄
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (Kind != WindowKind.Main && e.CloseReason == CloseReason.UserClosing)
+            if (e.CloseReason == CloseReason.UserClosing && !Program.Quitting)
             {
                 e.Cancel = true;
-                WindowManager.Shared.SetVisible(Kind, false);
+                if (Kind == WindowKind.Main) WindowManager.Shared.HideToTray();
+                else WindowManager.Shared.SetVisible(Kind, false);
                 return;
             }
             base.OnFormClosing(e);

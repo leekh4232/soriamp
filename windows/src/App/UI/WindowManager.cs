@@ -60,7 +60,7 @@ namespace SoriAmp.UI
         void Tick()
         {
             frameCount++;
-            if (Main.WindowState == FormWindowState.Minimized)
+            if (Main.WindowState == FormWindowState.Minimized || InTray)
             {
                 if (frameCount % 8 == 0) PlayerController.Shared.Tick();
                 return;
@@ -263,8 +263,8 @@ namespace SoriAmp.UI
             Settings.Set("playlistSize", new[] { (double)PlaylistSize.Width, PlaylistSize.Height });
             Settings.Set("shaded", shaded.Select(Key).ToArray());
             Settings.Set("alwaysOnTop", AlwaysOnTop);
-            // 최소화된 동안은 위치가 화면 밖 값이라 저장하지 않음
-            if (Main.WindowState == FormWindowState.Minimized) return;
+            // 최소화된 동안은 위치가 화면 밖 값이라 저장하지 않음. 트레이에 숨긴 동안은 창이 모두 안 보여서 보임 여부를 덮어쓰면 안 됨
+            if (Main.WindowState == FormWindowState.Minimized || InTray) return;
             foreach (var k in AllKinds)
             {
                 var tl = Windows[k].Location;
@@ -318,8 +318,37 @@ namespace SoriAmp.UI
             foreach (var w in Windows.Values) w.Invalidate();
         }
 
+        // MARK: 트레이로 숨기기
+
+        /// 메인 창을 닫아 트레이에만 남아 있는 상태
+        public bool InTray { get; private set; }
+        readonly List<WindowKind> trayHidden = new List<WindowKind>();
+
+        /// 세 창을 숨기고 재생은 계속함. 다시 열 때 보이던 창만 되살림
+        public void HideToTray()
+        {
+            if (InTray) return;
+            Save();
+            InTray = true;
+            trayHidden.Clear();
+            trayHidden.AddRange(new[] { WindowKind.EQ, WindowKind.Playlist }.Where(IsVisible));
+            foreach (var k in trayHidden) Windows[k].Hide();
+            Main.Hide();
+            TrayIcon.ShowHintOnce();
+        }
+
+        void ShowFromTray()
+        {
+            if (!InTray) return;
+            InTray = false;
+            Main.Show();
+            foreach (var k in trayHidden) Windows[k].Show();
+            trayHidden.Clear();
+        }
+
         public void BringAllToFront()
         {
+            ShowFromTray();
             if (Main.WindowState == FormWindowState.Minimized) Main.WindowState = FormWindowState.Normal;
             Main.Activate();
         }

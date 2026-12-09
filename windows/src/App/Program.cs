@@ -67,6 +67,7 @@ namespace SoriAmp
         {
             var main = WindowManager.Shared.Main;
             NowPlaying.Shared.Setup(main.Handle);
+            TrayIcon.Setup();
             WindowManager.Shared.ShowSecondary();
             ipc = new IpcWindow();
             if (OpenWithEnabled) Register();
@@ -81,12 +82,20 @@ namespace SoriAmp
             });
         }
 
-        public static void Quit() => WindowManager.Shared.Main.Close();
+        /// [종료]를 눌러 정말 끝내는 중. 아니면 메인 창을 닫아도 트레이에 남음
+        public static bool Quitting { get; private set; }
+
+        public static void Quit()
+        {
+            Quitting = true;
+            WindowManager.Shared.Main.Close();
+        }
 
         static void Shutdown()
         {
             if (shutDown) return;
             shutDown = true;
+            TrayIcon.Remove();
             var c = PlayerController.Shared;
             try { c.Engine.Stop(); } catch { }
             c.Save();
